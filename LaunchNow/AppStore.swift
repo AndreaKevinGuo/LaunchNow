@@ -502,7 +502,7 @@ final class AppStore: ObservableObject {
             var newApps: [AppInfo] = []
             var existingAppPaths = Set<String>()
             
-            let uniqueAppByPath = Dictionary(uniqueKeysWithValues: uniqueApps.map { ($0.url.path, $0) })
+            let uniqueAppByPath = Dictionary(uniqueApps.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first })
 
             // 首先保持现有应用的顺序，同时采用本次扫描到的新图标/名称
             for app in self.apps {
@@ -544,7 +544,7 @@ final class AppStore: ObservableObject {
         var updatedApps: [AppInfo] = []
         var newAppsToAdd: [AppInfo] = []
         
-        let scannedAppByPath = Dictionary(uniqueKeysWithValues: newApps.map { ($0.url.path, $0) })
+        let scannedAppByPath = Dictionary(newApps.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first })
 
         // 第一步：保持现有应用的顺序，只更新仍然存在的应用信息与图标
         for app in self.apps {
@@ -1344,7 +1344,7 @@ final class AppStore: ObservableObject {
 
     private func syncFolderSnapshotsIntoItems() {
         guard !items.isEmpty else { return }
-        let folderByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        let folderByID = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var didChange = false
 
         for idx in items.indices {
@@ -1367,7 +1367,7 @@ final class AppStore: ObservableObject {
     }
 
     private func refreshAppSnapshotsInFolders() {
-        let appByPath = Dictionary(uniqueKeysWithValues: apps.map { ($0.url.path, $0) })
+        let appByPath = Dictionary(apps.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first })
         var didChange = false
 
         for folderIndex in folders.indices {
@@ -1801,7 +1801,7 @@ final class AppStore: ObservableObject {
         // 增加防抖和优化检查
         let currentItemsCount = items.count
         let appsInFolders: Set<AppInfo> = Set(folders.flatMap { $0.apps })
-        let folderById: [String: FolderInfo] = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        let folderById: [String: FolderInfo] = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var newItems: [LaunchpadItem] = []
         newItems.reserveCapacity(currentItemsCount + 10) // 预分配容量
@@ -1883,8 +1883,10 @@ final class AppStore: ObservableObject {
                 guard let fid = row.folderId else { continue }
                 if folderMap[fid] != nil { continue }
 
+                var seenFolderPaths = Set<String>()
                 let folderApps: [AppInfo] = row.appPaths.compactMap { path in
                     if isAppHidden(path: path) { return nil }
+                    guard seenFolderPaths.insert(path).inserted else { return nil }
                     if let existing = apps.first(where: { $0.url.path == path }) {
                         return existing
                     }
@@ -1902,6 +1904,7 @@ final class AppStore: ObservableObject {
             // 合成顶层 items（按页与位置的顺序；保留 empty 以维持每页独立槽位）
             var combined: [LaunchpadItem] = []
             combined.reserveCapacity(saved.count)
+            var seenAppPaths = Set<String>()
             for row in saved {
                 switch row.kind {
                 case "folder":
@@ -1909,7 +1912,7 @@ final class AppStore: ObservableObject {
                         combined.append(.folder(folder))
                     }
                 case "app":
-                    if let path = row.appPath, !folderAppPathSet.contains(path), !isAppHidden(path: path) {
+                    if let path = row.appPath, !folderAppPathSet.contains(path), !isAppHidden(path: path), seenAppPaths.insert(path).inserted {
                         if let existing = apps.first(where: { $0.url.path == path }) {
                             combined.append(.app(existing))
                         } else {
@@ -1976,6 +1979,7 @@ final class AppStore: ObservableObject {
             }
 
             var combined: [LaunchpadItem] = []
+            var seenAppPaths = Set<String>()
             for row in saved.sorted(by: { $0.orderIndex < $1.orderIndex }) {
                 switch row.kind {
                 case "folder":
@@ -1988,7 +1992,7 @@ final class AppStore: ObservableObject {
                 case "empty":
                     combined.append(.empty(row.id))
                 case "app":
-                    if let path = row.appPath {
+                    if let path = row.appPath, seenAppPaths.insert(path).inserted {
                         if folderAppPathSet.contains(path) {
                             // 已在文件夹中：保留空槽位
                             combined.append(.empty(row.id))
@@ -2056,16 +2060,30 @@ final class AppStore: ObservableObject {
             for row in existing { modelContext.delete(row) }
 
             // 构建 folders 查找表
-            let folderById: [String: FolderInfo] = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+            let folderById: [String: FolderInfo] = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let itemsPerPage = self.itemsPerPage // 使用计算属性
 
-            for (idx, item) in items.enumerated() {
+            // 去重：同一应用只保留首次出现的位置，重复项写为空槽位，
+            // 避免把重复的 app 行持久化到 Data.store
+            var seenAppPaths = Set<String>()
+            let dedupedItems: [LaunchpadItem] = items.map { item in
+                if case .app(let app) = item, !seenAppPaths.insert(app.url.path).inserted {
+                    return .empty(UUID().uuidString)
+                }
+                return item
+            }
+
+            for (idx, item) in dedupedItems.enumerated() {
                 let pageIndex = idx / itemsPerPage
                 let position = idx % itemsPerPage
                 let slotId = "page-\(pageIndex)-pos-\(position)"
                 switch item {
                 case .folder(let folder):
                     let authoritativeFolder = folderById[folder.id] ?? folder
+                    var seenFolderPaths = Set<String>()
+                    let folderAppPaths = authoritativeFolder.apps.compactMap { app in
+                        seenFolderPaths.insert(app.url.path).inserted ? app.url.path : nil
+                    }
                     let row = PageEntryData(
                         slotId: slotId,
                         pageIndex: pageIndex,
@@ -2073,7 +2091,7 @@ final class AppStore: ObservableObject {
                         kind: "folder",
                         folderId: authoritativeFolder.id,
                         folderName: authoritativeFolder.name,
-                        appPaths: authoritativeFolder.apps.map { $0.url.path }
+                        appPaths: folderAppPaths
                     )
                     modelContext.insert(row)
                 case .app(let app):
@@ -2492,7 +2510,7 @@ final class AppStore: ObservableObject {
         }
         
         // 构建应用路径到应用对象的映射
-        let appPathMap = Dictionary(uniqueKeysWithValues: apps.map { ($0.url.path, $0) })
+        let appPathMap = Dictionary(apps.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first })
         
         // 重建items数组
         var newItems: [LaunchpadItem] = []
