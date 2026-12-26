@@ -71,3 +71,39 @@
 
 "Gesture" = "4-Finger Trackpad Gesture";
 "MaterialOpacity" = "Material opacity";
+
+// v2.0
+"AddHiddenApps" = "Add Hidden Apps";
+"GlobalShortcut" = "Global shortcut";
+"RecordShortcut" = "Record Shortcut";
+"PressShortcut" = "Press shortcut...";
+"ClearShortcut" = "Clear shortcut";
+"ShowMenuBarIcon" = "Show menu bar icon";
+"LaunchAtLogin" = "Launch at login";
+"StartInBackground" = "Start silently in background";
+"OpenApp" = "Open";
+"ShowInFinder" = "Show in Finder";
+"RemoveFromFolder" = "Remove from Folder";
+"HideApp" = "Hide App";
+"OpenFolder" = "Open Folder";
+"RenameFolder" = "Rename Folder";
+"DissolveFolder" = "Ungroup Folder";
+"DoubleClickRename" = "Double-click to rename";
+"ClearSearch" = "Clear search";
+"MenuOpenLaunchNow" = "Toggle LaunchNow";
+"MenuSettings" = "Settings...";
+"CheckingUpdates" = "Checking...";
+"UpdateCheckFailed" = "Update Check Failed";
+"UpdateCheckFailedMessage" = "Could not reach GitHub. Please check your internet connection and try again.";
+"ExportPrompt" = "Choose a location to save your LaunchNow backup.";
+"ImportPrompt" = "Choose a LaunchNow JSON backup file or legacy export folder.";
+"ExportSuccessTitle" = "Export Successful";
+"ExportSuccessMessage" = "Your layout and preferences have been exported.";
+"ExportFailedTitle" = "Export Failed";
+"ImportSuccessTitle" = "Import Successful";
+"ImportSuccessMessage" = "Your layout has been restored.";
+"ImportFailedTitle" = "Import Failed";
+"ImportInvalidFile" = "The selected file or folder is not a valid LaunchNow backup.";
+"ImportEmptyData" = "No layout data was found in the selected backup.";
+"ImportUnsupportedFormat" = "This backup format is not supported.";
+"About" = "About";

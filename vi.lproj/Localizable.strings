@@ -71,3 +71,39 @@
 
 "Gesture" = "Cử Chỉ 4-Ngón Tay Trên Bàn Di Chuột";
 "MaterialOpacity" = "Độ Opacity của Material";
+
+// v2.0
+"AddHiddenApps" = "Thêm ứng dụng ẩn";
+"GlobalShortcut" = "Phím tắt toàn cục";
+"RecordShortcut" = "Ghi phím tắt";
+"PressShortcut" = "Nhấn phím tắt…";
+"ClearShortcut" = "Xóa phím tắt";
+"ShowMenuBarIcon" = "Hiện biểu tượng trên thanh menu";
+"LaunchAtLogin" = "Mở khi đăng nhập";
+"StartInBackground" = "Khởi chạy ngầm trong nền";
+"OpenApp" = "Mở";
+"ShowInFinder" = "Hiện trong Finder";
+"RemoveFromFolder" = "Đưa ra khỏi thư mục";
+"HideApp" = "Ẩn ứng dụng";
+"OpenFolder" = "Mở thư mục";
+"RenameFolder" = "Đổi tên thư mục";
+"DissolveFolder" = "Giải tán thư mục";
+"DoubleClickRename" = "Nhấp đúp để đổi tên";
+"ClearSearch" = "Xóa tìm kiếm";
+"MenuOpenLaunchNow" = "Hiện / ẩn LaunchNow";
+"MenuSettings" = "Cài đặt…";
+"CheckingUpdates" = "Đang kiểm tra…";
+"UpdateCheckFailed" = "Kiểm tra cập nhật thất bại";
+"UpdateCheckFailedMessage" = "Không thể kết nối tới GitHub. Vui lòng kiểm tra kết nối mạng và thử lại.";
+"ExportPrompt" = "Chọn vị trí lưu bản sao lưu LaunchNow.";
+"ImportPrompt" = "Chọn tệp sao lưu JSON của LaunchNow hoặc thư mục xuất phiên bản cũ.";
+"ExportSuccessTitle" = "Xuất thành công";
+"ExportSuccessMessage" = "Bố cục và tùy chọn của bạn đã được xuất.";
+"ExportFailedTitle" = "Xuất thất bại";
+"ImportSuccessTitle" = "Nhập thành công";
+"ImportSuccessMessage" = "Bố cục của bạn đã được khôi phục.";
+"ImportFailedTitle" = "Nhập thất bại";
+"ImportInvalidFile" = "Tệp hoặc thư mục đã chọn không phải là bản sao lưu LaunchNow hợp lệ.";
+"ImportEmptyData" = "Không tìm thấy dữ liệu bố cục trong bản sao lưu đã chọn.";
+"ImportUnsupportedFormat" = "Định dạng sao lưu này không được hỗ trợ.";
+"About" = "Giới thiệu";
