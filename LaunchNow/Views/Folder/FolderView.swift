@@ -441,6 +441,15 @@ struct FolderView: View {
         guard draggingApp == nil, let incomingApp = appStore.handoffIntoFolderDraggingApp else { return }
         guard folderCurrentContainerSize.width > 0 else { return }
 
+        // Safety guard: if the user released the mouse button in the exact frame while the folder
+        // was opening, commit the drop directly into the folder instead of starting a stuck drag!
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else {
+            appStore.handoffIntoFolderDraggingApp = nil
+            appStore.handoffDragScreenLocation = nil
+            appStore.addAppToFolder(incomingApp, folder: folder, animated: true)
+            return
+        }
+
         let screenPoint = appStore.handoffDragScreenLocation ?? NSEvent.mouseLocation
         let localPoint = convertScreenToFolderGrid(screenPoint)
         let startedInside = localPoint.x >= 0 && localPoint.y >= 0 &&

@@ -75,7 +75,7 @@ struct SettingsView: View {
         .onChange(of: appStore.apps) { _, _ in
             refreshManageableApps()
         }
-        .onChange(of: appStore.settings.hiddenAppPaths) { _, _ in
+        .onChange(of: settings.hiddenAppPaths) { _, _ in
             refreshManageableApps()
         }
         .alert(backupAlertTitle, isPresented: $showBackupAlert) {
@@ -247,21 +247,21 @@ struct SettingsView: View {
                 }
             }
 
-            if appStore.defaultSearchPaths.isEmpty && appStore.customSearchPaths.isEmpty {
+            if settings.defaultSearchPaths.isEmpty && settings.customSearchPaths.isEmpty {
                 Text(NSLocalizedString("NoFolders", comment: "No folders"))
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(appStore.defaultSearchPaths, id: \.self) { path in
+                        ForEach(settings.defaultSearchPaths, id: \.self) { path in
                             folderPathRow(path: path) {
-                                appStore.settings.defaultSearchPaths.removeAll { $0 == path }
+                                settings.defaultSearchPaths.removeAll { $0 == path }
                             }
                         }
-                        ForEach(appStore.customSearchPaths, id: \.self) { path in
+                        ForEach(settings.customSearchPaths, id: \.self) { path in
                             folderPathRow(path: path) {
-                                appStore.settings.customSearchPaths.removeAll { $0 == path }
+                                settings.customSearchPaths.removeAll { $0 == path }
                             }
                         }
                     }
@@ -573,14 +573,14 @@ struct SettingsView: View {
         }
 
         guard let urls, !urls.isEmpty else { return }
-        var merged = appStore.settings.customSearchPaths
+        var merged = settings.customSearchPaths
         for url in urls {
             let normalized = url.standardizedFileURL.path
             if !merged.contains(normalized) {
                 merged.append(normalized)
             }
         }
-        appStore.settings.customSearchPaths = merged
+        settings.customSearchPaths = merged
     }
 
     private func exportBackupFile() {

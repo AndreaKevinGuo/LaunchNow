@@ -675,6 +675,15 @@ struct LaunchpadView: View {
         captureGridGeometry(geo, metrics: metrics)
         resetDragPagingState()
 
+        // Safety guard: if the mouse button was already released while closing the folder,
+        // keep the extracted app cleanly on the grid without starting a stuck drag.
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else {
+            appStore.handoffDraggingApp = nil
+            appStore.handoffDragScreenLocation = nil
+            appStore.finalizeGridCleanup()
+            return
+        }
+
         let screenPoint = appStore.handoffDragScreenLocation ?? NSEvent.mouseLocation
         let localPoint = convertScreenToGrid(screenPoint)
 

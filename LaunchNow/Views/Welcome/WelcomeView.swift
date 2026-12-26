@@ -4,6 +4,10 @@ import SwiftUI
 struct WelcomeView: View {
     @ObservedObject var appStore: AppStore
 
+    @State private var isHoveringWebsite = false
+
+    private let websiteURLString = "https://andreakevinguo.github.io"
+
     private var versionString: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "261216"
@@ -11,64 +15,70 @@ struct WelcomeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 14) {
-                if let icon = NSApp.applicationIconImage {
-                    Image(nsImage: icon)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 64, height: 64)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("LaunchNow")
-                        .font(.largeTitle.bold())
-                    Text(versionString)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+        VStack(spacing: 0) {
+            if let icon = NSApp.applicationIconImage {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .antialiased(true)
+                    .frame(width: 96, height: 96)
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+                    .padding(.bottom, 16)
             }
-            .padding(.horizontal)
-            .padding(.top, 8)
+
+            Text("LaunchNow")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.primary)
+
+            Text(versionString)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .padding(.top, 4)
+
+            Text("by Kevin Guo")
+                .font(.system(size: 14, weight: .regular, design: .serif).italic())
+                .foregroundStyle(.secondary)
+                .padding(.top, 10)
 
             Divider()
-                .padding(.horizontal)
+                .frame(width: 140)
+                .opacity(0.5)
+                .padding(.vertical, 18)
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text(NSLocalizedString("Scroll", comment: "scroll"))
-                Text(NSLocalizedString("Drag", comment: "drag"))
-                Text(NSLocalizedString("Hover", comment: "hover"))
-                Text(NSLocalizedString("RunOnBackground", comment: "RunOnBackground"))
-                Text(NSLocalizedString("Keyboard", comment: "Keyboard"))
-
-                if let repoURL = URL(string: UpdaterService.repositoryURLString) {
-                    Button {
-                        AppDelegate.shared?.requestHideWindow {
-                            NSWorkspace.shared.open(repoURL)
-                        }
-                    } label: {
-                        Text(UpdaterService.repositoryURLString)
-                            .foregroundStyle(Color.accentColor)
-                            .underline()
+            if let websiteURL = URL(string: websiteURLString) {
+                Button {
+                    AppDelegate.shared?.requestHideWindow {
+                        NSWorkspace.shared.open(websiteURL)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 6)
+                } label: {
+                    Text(websiteURLString)
+                        .font(.footnote)
+                        .foregroundStyle(Color.accentColor)
+                        .underline(isHoveringWebsite)
+                }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .onHover { hovering in
+                    isHoveringWebsite = hovering
                 }
             }
-            .padding(.horizontal)
-
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 36)
+        .padding(.top, 40)
+        .padding(.bottom, 32)
+        .frame(width: 340)
+        .overlay(alignment: .topTrailing) {
             Button {
                 appStore.showWelcomeSheet = false
             } label: {
-                Text(NSLocalizedString("StartNow", comment: "Start Now"))
-                    .font(.title3)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 4)
+                Image(systemName: "xmark")
+                    .font(.title2.bold())
+                    .foregroundStyle(.placeholder)
             }
-            .keyboardShortcut(.defaultAction)
-            .padding(.bottom, 8)
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
+            .padding(16)
         }
-        .padding()
-        .frame(maxWidth: 520)
     }
 }

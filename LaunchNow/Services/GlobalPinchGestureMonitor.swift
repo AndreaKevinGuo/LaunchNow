@@ -73,7 +73,7 @@ nonisolated enum GlobalPinchGestureDirection: Sendable {
 
 /// Global 4-finger trackpad pinch gesture monitor.
 ///
-/// Key v3.0 fixes:
+/// Key v2.0 fixes:
 /// - Eliminates the `MTDeviceCreateList()` +1 CFArray memory leak (previously leaked every 5s!).
 /// - Fast-path filters `< 4` finger frames inside the C callback so normal cursor/scroll usage
 ///   performs zero allocations and zero MainActor task hops.

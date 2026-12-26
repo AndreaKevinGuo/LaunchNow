@@ -3,7 +3,7 @@ import SwiftData
 
 /// Safe SwiftData persistence and portable JSON/legacy backup service.
 ///
-/// Key v3.0 improvements:
+/// Key v2.0 improvements:
 /// - Differential upsert into `PageEntryData` (avoids destructive delete-all unique-key conflicts).
 /// - Safe deduplication when reading legacy or partially corrupted `Data.store` files.
 /// - Portable `.json` backup export/import + read-only legacy `LaunchNow_Export_*` folder import
@@ -433,7 +433,7 @@ final class PersistenceService {
         let preferences: LaunchNowBackup.PreferencesSnapshot?
     }
 
-    /// Imports either a LaunchNow 3.0 `.json` backup file OR a legacy `LaunchNow_Export_*` folder
+    /// Imports either a LaunchNow 2.0 `.json` backup file OR a legacy `LaunchNow_Export_*` folder
     /// containing `Data.store` (safely read into memory without mutating the live SQLite store on disk).
     func importBackup(
         from sourceURL: URL,

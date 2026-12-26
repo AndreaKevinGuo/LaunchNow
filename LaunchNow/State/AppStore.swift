@@ -181,6 +181,12 @@ final class AppStore: ObservableObject {
 
     /// Lightweight preparation when window is dismissed — saves only if dirty, NEVER clears icon cache!
     func handleWindowDidHide() {
+        if let springID = springCreatedFolderID {
+            cancelSpringCreatedFolderIfNeeded(folderID: springID)
+        }
+        handoffDraggingApp = nil
+        handoffIntoFolderDraggingApp = nil
+        handoffDragScreenLocation = nil
         isSetting = false
         openFolder = nil
         if !searchText.isEmpty {

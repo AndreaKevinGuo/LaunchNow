@@ -16,11 +16,14 @@
 
 **LaunchNow** is an alternative macOS Launchpad application built with native Swift, SwiftUI, and AppKit. It provides a fast, fluid, customizable launchpad experience with both **Tahoe-style (Windowed)** and **Classic-style (Fullscreen)** interfaces.
 
-### Read First!
+## Read First!
 Hi, I'm Kevin, the developer of LaunchNow, currently I've turned to a windows laptop and a iPad as my main devices, so I don't really use mac a lot, so that I might not upadte this app frequently in the future. 
+
 I apologize for this and I hope you could understand, I sincerely gratitude for your support, your like, your stars, and everything from everyone. This repo was nearly my first try and I couldn't imagine that one day it can reach more than 800 stars. Again, I'm truly grateful to everyone.
-At last, recently I used AI to build a "final version" of LaunchNow, which is v2.0.0, it greatly improved a lot of things and I think it's a nearly perfect version. Also, I built a Windows version of LaunchNow with the assistant of AI (need to say, I'm really a fan of Launchpad), If you are curious about it, please go to "https://github.com/AndreaKevinGuo/LaunchNow-for-Windows".
-    -- Kevin Guo, 2026/12/16
+
+At last, recently I used AI to build a "final version" of LaunchNow, which is v2.0.0, it greatly improved a lot of things and I think it's a nearly perfect version. Also, I built a Windows version of LaunchNow with the assistant of AI (need to say, I'm really a fan of Launchpad), If you are curious about it, please go to "https://github.com/AndreaKevinGuo/LaunchNow-for-Windows". 
+
+Kevin Guo, 2026/12/16
 
 ### ✨ Features
 

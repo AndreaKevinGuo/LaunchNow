@@ -829,10 +829,10 @@ final class LaunchpadWindowController: NSObject, NSWindowDelegate {
         let frame = screen.frame
         let maxW = visibleFrame.width * 0.94
         let maxH = visibleFrame.height * 0.92
+        let maxFitW = max(minimumContentSize.width, min(maxW, maxH * 4 / 3))
         let rawW = max(savedFrame?.width ?? visibleFrame.width * 0.4, minimumContentSize.width, minimumContentSize.height * 4 / 3)
-        let width = min(rawW, max(minimumContentSize.width, maxW))
-        let rawH = savedFrame?.height ?? (width * 3 / 4)
-        let height = min(max(rawH, minimumContentSize.height), max(minimumContentSize.height, maxH))
+        let width = min(rawW, maxFitW)
+        let height = max(minimumContentSize.height, min(width * 3 / 4, maxH))
         return NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
     }
 

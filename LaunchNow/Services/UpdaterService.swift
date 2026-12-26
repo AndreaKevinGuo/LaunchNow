@@ -83,7 +83,7 @@ final class UpdaterService: ObservableObject {
         showAlert = true
     }
 
-    /// SemVer comparison that correctly handles `v` prefixes and prerelease tags (e.g. `v3.0.0` > `v3.0.0-beta1`).
+    /// SemVer comparison that correctly handles `v` prefixes and prerelease tags (e.g. `v2.0.0` > `v2.0.0-beta1`).
     nonisolated static func isVersion(_ versionA: String, greaterThan versionB: String) -> Bool {
         let parsedA = parseSemVer(versionA)
         let parsedB = parseSemVer(versionB)

@@ -18,7 +18,6 @@ final class AppSettings: ObservableObject {
         static let globalHotKeyShortcut = "globalHotKeyShortcut"
         static let showMenuBarIcon = "showMenuBarIcon"
         static let startInBackground = "startInBackground"
-        static let hasSeenWelcome = "hasSeenWelcomeV3"
     }
 
     private let defaults: UserDefaults
