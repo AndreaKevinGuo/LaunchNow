@@ -30,10 +30,15 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         return cache
     }()
 
+    private struct InFlightEntry {
+        let task: Task<NSImage?, Never>
+        var operation: BlockOperation?
+    }
+
     private struct InFlightState {
         var generation: UInt64 = 0
-        var appTasks: [String: Task<NSImage?, Never>] = [:]
-        var folderTasks: [String: Task<NSImage?, Never>] = [:]
+        var appTasks: [String: InFlightEntry] = [:]
+        var folderTasks: [String: InFlightEntry] = [:]
     }
 
     private struct WarmSignature: Equatable {
@@ -53,12 +58,12 @@ nonisolated final class IconCacheService: @unchecked Sendable {
     private let pagingActiveLock = OSAllocatedUnfairLock(initialState: false)
 
     /// Dedicated bounded queue for synchronous `NSWorkspace.shared.icon` XPC + CoreGraphics work.
-    /// Hard-capped at 4 concurrent operations so 70 SwiftUI `.task` launches on cold start never
-    /// starve Swift's cooperative thread pool or stall the main thread during the first page swipe.
+    /// Hard-capped at 6 concurrent operations so cold start stays snappy without starving Swift's
+    /// cooperative thread pool or stalling the main thread during the first page swipe.
     private let renderQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "com.launchnow.icon-rasterizer"
-        q.maxConcurrentOperationCount = 4
+        q.maxConcurrentOperationCount = 6
         q.qualityOfService = .userInitiated
         return q
     }()
@@ -79,6 +84,7 @@ nonisolated final class IconCacheService: @unchecked Sendable {
 
     private func runOnRenderQueue<T: Sendable>(
         priority: Operation.QueuePriority = .normal,
+        registerOperation: (@Sendable (BlockOperation) -> Void)? = nil,
         _ work: @escaping @Sendable () -> T
     ) async -> T {
         await withCheckedContinuation { continuation in
@@ -86,6 +92,7 @@ nonisolated final class IconCacheService: @unchecked Sendable {
                 continuation.resume(returning: work())
             }
             op.queuePriority = priority
+            registerOperation?(op)
             renderQueue.addOperation(op)
         }
     }
@@ -116,9 +123,20 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         return "folder:\(gen):\(folder.id):\(Int(exactSide)):\(folder.previewAppPaths.joined(separator: "|"))"
     }
 
+    private func folderAnySizeKey(for folder: FolderInfo) -> String {
+        let gen = lock.withLock { $0.generation }
+        return "folderAny:\(gen):\(folder.id):\(folder.previewAppPaths.joined(separator: "|"))"
+    }
+
     func cachedFolderIcon(for folder: FolderInfo, side: CGFloat) -> NSImage? {
         let key = folderCacheKey(for: folder, side: side)
         return folderIconCache.object(forKey: key as NSString)
+    }
+
+    /// Returns any previously rendered thumbnail matching this folder's exact contents (even from a
+    /// slightly different icon size) so resizing or initial display never flashes an empty glass box.
+    func fallbackCachedFolderIcon(for folder: FolderInfo) -> NSImage? {
+        folderIconCache.object(forKey: folderAnySizeKey(for: folder) as NSString)
     }
 
     func folderIcon(for folder: FolderInfo, side: CGFloat) -> NSImage {
@@ -128,8 +146,19 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         let exactSide = normalizedFolderSide(side)
         let paths = folder.previewAppPaths
         let key = folderCacheKey(for: folder, side: exactSide)
-        Task.detached(priority: .userInitiated) { [self] in
-            _ = await self.loadFolderIconAsync(appPaths: paths, side: exactSide, cacheKey: key)
+        let anyKey = folderAnySizeKey(for: folder)
+        if let fallback = folderIconCache.object(forKey: anyKey as NSString) {
+            Task.detached(priority: .userInitiated) { [self] in
+                _ = await self.loadFolderIconAsync(appPaths: paths, side: exactSide, cacheKey: key, anySizeKey: anyKey, queuePriority: .veryHigh)
+            }
+            return fallback
+        }
+        // Synchronous render strictly for drag-preview fallback so a dragged folder is never blank.
+        if let rendered = renderFolderThumbnail(appPaths: paths, side: exactSide) {
+            let pixelSide = Int(exactSide * rasterScale)
+            folderIconCache.setObject(rendered, forKey: key as NSString, cost: pixelSide * pixelSide * 4)
+            folderIconCache.setObject(rendered, forKey: anyKey as NSString, cost: 0)
+            return rendered
         }
         return NSImage(size: NSSize(width: exactSide, height: exactSide))
     }
@@ -143,16 +172,27 @@ nonisolated final class IconCacheService: @unchecked Sendable {
 
         let task: Task<NSImage?, Never> = lock.withLock { state in
             if let existing = state.appTasks[appPath] {
-                return existing
+                // Dynamically boost priority when a visible tile awaits an already-queued warmup op!
+                if let op = existing.operation, queuePriority.rawValue > op.queuePriority.rawValue {
+                    op.queuePriority = queuePriority
+                }
+                return existing.task
             }
             let newTask = Task.detached(priority: .userInitiated) { [self] () -> NSImage? in
-                let result = await self.runOnRenderQueue(priority: queuePriority) {
+                let result = await self.runOnRenderQueue(
+                    priority: queuePriority,
+                    registerOperation: { op in
+                        self.lock.withLock { s in
+                            s.appTasks[appPath]?.operation = op
+                        }
+                    }
+                ) {
                     self.rasterizeAndCacheAppIcon(for: appPath)
                 }
                 _ = self.lock.withLock { $0.appTasks.removeValue(forKey: appPath) }
                 return result
             }
-            state.appTasks[appPath] = newTask
+            state.appTasks[appPath] = InFlightEntry(task: newTask, operation: nil)
             return newTask
         }
 
@@ -165,13 +205,15 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         if let cached = folderIconCache.object(forKey: key as NSString) {
             return cached
         }
-        return await loadFolderIconAsync(appPaths: folder.previewAppPaths, side: exactSide, cacheKey: key, queuePriority: queuePriority)
+        let anyKey = folderAnySizeKey(for: folder)
+        return await loadFolderIconAsync(appPaths: folder.previewAppPaths, side: exactSide, cacheKey: key, anySizeKey: anyKey, queuePriority: queuePriority)
     }
 
     private func loadFolderIconAsync(
         appPaths: [String],
         side: CGFloat,
         cacheKey: String,
+        anySizeKey: String,
         queuePriority: Operation.QueuePriority = .normal
     ) async -> NSImage? {
         if let cached = folderIconCache.object(forKey: cacheKey as NSString) {
@@ -180,11 +222,21 @@ nonisolated final class IconCacheService: @unchecked Sendable {
 
         let task: Task<NSImage?, Never> = lock.withLock { state in
             if let existing = state.folderTasks[cacheKey] {
-                return existing
+                if let op = existing.operation, queuePriority.rawValue > op.queuePriority.rawValue {
+                    op.queuePriority = queuePriority
+                }
+                return existing.task
             }
             let genSnapshot = state.generation
             let newTask = Task.detached(priority: .userInitiated) { [self] () -> NSImage? in
-                let rendered = await self.runOnRenderQueue(priority: queuePriority) {
+                let rendered = await self.runOnRenderQueue(
+                    priority: queuePriority,
+                    registerOperation: { op in
+                        self.lock.withLock { s in
+                            s.folderTasks[cacheKey]?.operation = op
+                        }
+                    }
+                ) {
                     self.renderFolderThumbnail(appPaths: appPaths, side: side)
                 }
                 let stillValid = self.lock.withLock { s -> Bool in
@@ -194,9 +246,10 @@ nonisolated final class IconCacheService: @unchecked Sendable {
                 guard stillValid, let rendered else { return rendered }
                 let pixelSide = Int(side * self.rasterScale)
                 self.folderIconCache.setObject(rendered, forKey: cacheKey as NSString, cost: pixelSide * pixelSide * 4)
+                self.folderIconCache.setObject(rendered, forKey: anySizeKey as NSString, cost: 0)
                 return rendered
             }
-            state.folderTasks[cacheKey] = newTask
+            state.folderTasks[cacheKey] = InFlightEntry(task: newTask, operation: nil)
             return newTask
         }
 
@@ -341,7 +394,7 @@ nonisolated final class IconCacheService: @unchecked Sendable {
     func invalidateFolderIcons() {
         lock.withLock { state in
             state.generation &+= 1
-            state.folderTasks.values.forEach { $0.cancel() }
+            state.folderTasks.values.forEach { $0.task.cancel() }
             state.folderTasks.removeAll()
         }
         folderIconCache.removeAllObjects()
@@ -355,9 +408,9 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         }
         lock.withLock { state in
             state.generation &+= 1
-            state.appTasks.values.forEach { $0.cancel() }
+            state.appTasks.values.forEach { $0.task.cancel() }
             state.appTasks.removeAll()
-            state.folderTasks.values.forEach { $0.cancel() }
+            state.folderTasks.values.forEach { $0.task.cancel() }
             state.folderTasks.removeAll()
         }
         appIconCache.removeAllObjects()
@@ -388,10 +441,6 @@ nonisolated final class IconCacheService: @unchecked Sendable {
         let targetLogicalSize = NSSize(width: rasterLogicalSide, height: rasterLogicalSide)
         var proposedRect = NSRect(origin: .zero, size: NSSize(width: pixelSide, height: pixelSide))
 
-        guard let cgImage = source.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) else {
-            return source.size.width > 0 ? source : nil
-        }
-
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(
@@ -403,28 +452,51 @@ nonisolated final class IconCacheService: @unchecked Sendable {
             space: colorSpace,
             bitmapInfo: bitmapInfo
         ) else {
-            return NSImage(cgImage: cgImage, size: targetLogicalSize)
+            if let cgImage = source.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
+                return NSImage(cgImage: cgImage, size: targetLogicalSize)
+            }
+            return source.size.width > 0 ? source : nil
         }
 
         ctx.interpolationQuality = .high
         ctx.setShouldAntialias(true)
 
-        // Aspect-fit to avoid ever stretching non-square icons.
-        let srcW = CGFloat(max(1, cgImage.width))
-        let srcH = CGFloat(max(1, cgImage.height))
-        let scaleFactor = min(CGFloat(pixelSide) / srcW, CGFloat(pixelSide) / srcH)
-        let drawW = srcW * scaleFactor
-        let drawH = srcH * scaleFactor
-        let drawRect = CGRect(
-            x: (CGFloat(pixelSide) - drawW) / 2,
-            y: (CGFloat(pixelSide) - drawH) / 2,
-            width: drawW,
-            height: drawH
-        )
-        ctx.draw(cgImage, in: drawRect)
+        if let cgImage = source.cgImage(forProposedRect: &proposedRect, context: nil, hints: nil) {
+            // Aspect-fit to avoid ever stretching non-square icons.
+            let srcW = CGFloat(max(1, cgImage.width))
+            let srcH = CGFloat(max(1, cgImage.height))
+            let scaleFactor = min(CGFloat(pixelSide) / srcW, CGFloat(pixelSide) / srcH)
+            let drawW = srcW * scaleFactor
+            let drawH = srcH * scaleFactor
+            let drawRect = CGRect(
+                x: (CGFloat(pixelSide) - drawW) / 2,
+                y: (CGFloat(pixelSide) - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            ctx.draw(cgImage, in: drawRect)
+        } else if source.size.width > 0 && source.size.height > 0 {
+            // Fallback for vector/PDF/custom NSImageReps that do not expose a direct CGImage.
+            let nsContext = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsContext
+            let scaleFactor = min(CGFloat(pixelSide) / source.size.width, CGFloat(pixelSide) / source.size.height)
+            let drawW = source.size.width * scaleFactor
+            let drawH = source.size.height * scaleFactor
+            let drawRect = NSRect(
+                x: (CGFloat(pixelSide) - drawW) / 2,
+                y: (CGFloat(pixelSide) - drawH) / 2,
+                width: drawW,
+                height: drawH
+            )
+            source.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            return nil
+        }
 
         guard let outputCG = ctx.makeImage() else {
-            return NSImage(cgImage: cgImage, size: targetLogicalSize)
+            return source.size.width > 0 ? source : nil
         }
         return NSImage(cgImage: outputCG, size: targetLogicalSize)
     }
@@ -475,6 +547,12 @@ nonisolated final class IconCacheService: @unchecked Sendable {
                 var proposed = NSRect(origin: .zero, size: NSSize(width: tile, height: tile))
                 if let cgImage = nsIcon.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
                     ctx.draw(cgImage, in: iconRect)
+                } else if nsIcon.size.width > 0 && nsIcon.size.height > 0 {
+                    let nsContext = NSGraphicsContext(cgContext: ctx, flipped: false)
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = nsContext
+                    nsIcon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    NSGraphicsContext.restoreGraphicsState()
                 }
             }
 

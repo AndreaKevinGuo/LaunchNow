@@ -295,6 +295,7 @@ final class AppStore: ObservableObject {
         openFolder = nil
         if !searchText.isEmpty { searchText = "" }
         currentPage = 0
+        bumpLayoutVersion()
         rescanPreservingOrder()
     }
 

@@ -30,7 +30,11 @@ struct LaunchpadView: View {
     @State private var settlingItemID: String? = nil
     @State private var isSettlingDrop: Bool = false
     @State private var pendingDropIndex: Int? = nil
+    @State private var pendingReorderCandidateIndex: Int? = nil
+    @State private var pendingReorderTask: Task<Void, Never>? = nil
     @State private var folderHoverCandidateIndex: Int? = nil
+    @State private var folderHoverTargetFolder: FolderInfo? = nil
+    @State private var activeFolderHoverItemID: String? = nil
     @State private var dragMouseDownItem: LaunchpadItem? = nil
     @State private var dragMouseDownLocation: CGPoint = .zero
     @State private var dragOriginalIndex: Int? = nil
@@ -57,6 +61,7 @@ struct LaunchpadView: View {
     @State private var cachedPages: [[LaunchpadItem]] = []
 
     private let dragActivationDistance: CGFloat = 6.0
+    private let reorderDwellDelay: TimeInterval = 0.18
     private let wheelFlipCooldown: TimeInterval = 0.14
     private let flickVelocityThreshold: CGFloat = 420
 
@@ -528,6 +533,7 @@ struct LaunchpadView: View {
 
     private func teardownMonitorsAndObservers() {
         springHover.cancel()
+        cancelPendingReorder()
         [keyMonitor, handoffEventMonitor, dragEventMonitor, globalMouseUpMonitor, flagsMonitor].forEach { monitor in
             if let monitor { NSEvent.removeMonitor(monitor) }
         }
@@ -759,10 +765,15 @@ struct LaunchpadView: View {
         if let hoveringIndex = indexAt(point: point, pageIndex: appStore.currentPage),
            currentItems.indices.contains(hoveringIndex) {
             if appStore.isOptionFolderMode {
-                let isCenter = isPointInCenterArea(point: point, targetIndex: hoveringIndex, pageIndex: appStore.currentPage)
-                if isCenter {
+                cancelPendingReorder()
+                let isInFolderZone = isPointInFolderHoverZone(
+                    point: point,
+                    targetIndex: hoveringIndex,
+                    pageIndex: appStore.currentPage,
+                    isAlreadyTargeted: activeFolderHoverItemID == currentItems[hoveringIndex].id
+                )
+                if isInFolderZone {
                     handleHoveringLogic(hoveringIndex: hoveringIndex, point: point)
-                    if pendingDropIndex != nil { pendingDropIndex = nil }
                 } else {
                     clearHoveringState()
                 }
@@ -775,6 +786,8 @@ struct LaunchpadView: View {
 
         if flipPageIfNeeded(at: point) {
             springHover.cancel()
+            cancelPendingReorder()
+            clearFolderTargetOnly()
             let nextPending = appStore.isOptionFolderMode ? nil : predictedDropIndex(for: point)
             if pendingDropIndex != nextPending {
                 pendingDropIndex = nextPending
@@ -791,39 +804,33 @@ struct LaunchpadView: View {
         }
 
         let hoveringItem = currentItems[hoveringIndex]
-        let isCenter = isPointInCenterArea(point: point, targetIndex: hoveringIndex, pageIndex: appStore.currentPage)
+        let isAlreadyTargeted = (activeFolderHoverItemID == hoveringItem.id)
+        let isInFolderZone = isPointInFolderHoverZone(
+            point: point,
+            targetIndex: hoveringIndex,
+            pageIndex: appStore.currentPage,
+            isAlreadyTargeted: isAlreadyTargeted
+        )
 
         switch hoveringItem {
         case .app(let targetApp):
-            if dragging == .app(targetApp) {
-                let source = dragSourceItems ?? appStore.items
-                if source.indices.contains(hoveringIndex),
-                   case .app(let originalApp) = source[hoveringIndex],
-                   originalApp.id != targetApp.id {
-                    applyFolderCandidate(
-                        draggedApp: targetApp,
-                        targetApp: originalApp,
-                        targetFolder: nil,
-                        targetItemID: LaunchpadItem.app(originalApp).id,
-                        hoveringIndex: hoveringIndex,
-                        isInCenterArea: isCenter
-                    )
-                } else {
-                    clearHoveringState()
-                    if pendingDropIndex != hoveringIndex { pendingDropIndex = hoveringIndex }
-                }
-            } else if case .app(let draggedApp) = dragging {
+            if case .app(let draggedApp) = dragging, draggedApp.id != targetApp.id {
                 applyFolderCandidate(
                     draggedApp: draggedApp,
                     targetApp: targetApp,
                     targetFolder: nil,
                     targetItemID: hoveringItem.id,
                     hoveringIndex: hoveringIndex,
-                    isInCenterArea: isCenter
+                    isInFolderZone: isInFolderZone
                 )
             } else {
-                clearHoveringState()
-                if pendingDropIndex != hoveringIndex { pendingDropIndex = hoveringIndex }
+                clearFolderTargetOnly()
+                // Folders cannot be dropped into apps — shift immediately for crisp reordering.
+                if !dragging.isFolder {
+                    scheduleReorder(to: hoveringIndex)
+                } else {
+                    commitReorderImmediately(to: hoveringIndex)
+                }
             }
 
         case .folder(let targetFolder):
@@ -834,19 +841,17 @@ struct LaunchpadView: View {
                     targetFolder: targetFolder,
                     targetItemID: hoveringItem.id,
                     hoveringIndex: hoveringIndex,
-                    isInCenterArea: isCenter
+                    isInFolderZone: isInFolderZone
                 )
             } else {
-                clearHoveringState()
-                if pendingDropIndex != hoveringIndex { pendingDropIndex = hoveringIndex }
+                clearFolderTargetOnly()
+                commitReorderImmediately(to: hoveringIndex)
             }
 
         case .empty:
-            springHover.cancel()
-            if appStore.isDragCreatingFolder { appStore.isDragCreatingFolder = false }
-            if appStore.folderCreationTarget != nil { appStore.folderCreationTarget = nil }
-            if folderHoverCandidateIndex != nil { folderHoverCandidateIndex = nil }
-            if pendingDropIndex != hoveringIndex { pendingDropIndex = hoveringIndex }
+            clearFolderTargetOnly()
+            // Moving into an already-empty slot or existing placeholder gap can shift without delay.
+            commitReorderImmediately(to: hoveringIndex)
         }
     }
 
@@ -856,13 +861,16 @@ struct LaunchpadView: View {
         targetFolder: FolderInfo?,
         targetItemID: String,
         hoveringIndex: Int,
-        isInCenterArea: Bool
+        isInFolderZone: Bool
     ) {
-        if isInCenterArea {
+        if isInFolderZone {
+            // Cancel any pending gap-shift so the target icon stays pinned right under the cursor!
+            cancelPendingReorder()
+            if activeFolderHoverItemID != targetItemID { activeFolderHoverItemID = targetItemID }
             if folderHoverCandidateIndex != hoveringIndex { folderHoverCandidateIndex = hoveringIndex }
+            if folderHoverTargetFolder?.id != targetFolder?.id { folderHoverTargetFolder = targetFolder }
             if !appStore.isDragCreatingFolder { appStore.isDragCreatingFolder = true }
             if appStore.folderCreationTarget != targetApp { appStore.folderCreationTarget = targetApp }
-            if pendingDropIndex != nil { pendingDropIndex = nil }
 
             // Start/continue the 2.0-second spring-loaded folder dwell timer!
             springHover.updateHover(targetID: targetItemID) {
@@ -873,12 +881,61 @@ struct LaunchpadView: View {
                 )
             }
         } else {
-            springHover.cancel()
-            if folderHoverCandidateIndex != nil { folderHoverCandidateIndex = nil }
-            if appStore.isDragCreatingFolder { appStore.isDragCreatingFolder = false }
-            if appStore.folderCreationTarget != nil { appStore.folderCreationTarget = nil }
-            if pendingDropIndex != hoveringIndex { pendingDropIndex = hoveringIndex }
+            // Cursor is in the edge/gap outside the icon body: clear folder target and wait briefly
+            // (`reorderDwellDelay`) before shifting icons aside so moving straight onto an icon never
+            // kicks the target icon out from under the cursor!
+            clearFolderTargetOnly()
+            if appStore.isOptionFolderMode {
+                cancelPendingReorder()
+            } else {
+                scheduleReorder(to: hoveringIndex)
+            }
         }
+    }
+
+    private func scheduleReorder(to targetIndex: Int) {
+        if pendingDropIndex == targetIndex {
+            cancelPendingReorder()
+            return
+        }
+        if pendingReorderCandidateIndex == targetIndex && pendingReorderTask != nil {
+            return
+        }
+        cancelPendingReorder()
+        pendingReorderCandidateIndex = targetIndex
+        pendingReorderTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(reorderDwellDelay))
+            guard !Task.isCancelled else { return }
+            guard draggingItem != nil, !appStore.isDragCreatingFolder, !appStore.isOptionFolderMode else { return }
+            guard pendingReorderCandidateIndex == targetIndex else { return }
+            pendingReorderTask = nil
+            pendingReorderCandidateIndex = nil
+            if pendingDropIndex != targetIndex {
+                pendingDropIndex = targetIndex
+            }
+        }
+    }
+
+    private func commitReorderImmediately(to targetIndex: Int) {
+        cancelPendingReorder()
+        if pendingDropIndex != targetIndex {
+            pendingDropIndex = targetIndex
+        }
+    }
+
+    private func cancelPendingReorder() {
+        pendingReorderTask?.cancel()
+        pendingReorderTask = nil
+        pendingReorderCandidateIndex = nil
+    }
+
+    private func clearFolderTargetOnly() {
+        springHover.cancel()
+        if activeFolderHoverItemID != nil { activeFolderHoverItemID = nil }
+        if folderHoverTargetFolder != nil { folderHoverTargetFolder = nil }
+        if folderHoverCandidateIndex != nil { folderHoverCandidateIndex = nil }
+        if appStore.isDragCreatingFolder { appStore.isDragCreatingFolder = false }
+        if appStore.folderCreationTarget != nil { appStore.folderCreationTarget = nil }
     }
 
     /// Invoked after hovering a dragged app over another app or folder for 2.0 seconds:
@@ -926,11 +983,9 @@ struct LaunchpadView: View {
     }
 
     private func clearHoveringState() {
-        springHover.cancel()
-        if appStore.isDragCreatingFolder { appStore.isDragCreatingFolder = false }
-        if appStore.folderCreationTarget != nil { appStore.folderCreationTarget = nil }
+        cancelPendingReorder()
+        clearFolderTargetOnly()
         if pendingDropIndex != nil { pendingDropIndex = nil }
-        if folderHoverCandidateIndex != nil { folderHoverCandidateIndex = nil }
     }
 
     private func finalizeDragOperation() {
@@ -986,11 +1041,14 @@ struct LaunchpadView: View {
                     finishOverlayLandingImmediately(runGridCleanup: false)
                 }
                 return
-            } else if let hoverIdx = folderHoverCandidateIndex ?? indexAt(point: dragOverlay.position, pageIndex: appStore.currentPage),
+            } else if let targetFolder = folderHoverTargetFolder ?? {
+                guard let hoverIdx = folderHoverCandidateIndex ?? indexAt(point: dragOverlay.position, pageIndex: appStore.currentPage),
                       currentItems.indices.contains(hoverIdx),
-                      case .folder(let folder) = currentItems[hoverIdx] {
-                appStore.addAppToFolder(draggedApp, folder: folder)
-                let landedFolderIdx = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == folder.id }) ?? hoverIdx
+                      case .folder(let fallbackFolder) = currentItems[hoverIdx] else { return nil }
+                return fallbackFolder
+            }() {
+                appStore.addAppToFolder(draggedApp, folder: targetFolder)
+                let landedFolderIdx = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == targetFolder.id })
                 var tx = Transaction()
                 tx.disablesAnimations = true
                 withTransaction(tx) {
@@ -1001,8 +1059,12 @@ struct LaunchpadView: View {
                     clearHoveringState()
                     resetDragPagingState()
                 }
-                let center = cellCenter(for: landedFolderIdx, pageIndex: pageOf(index: landedFolderIdx))
-                animateOverlayLanding(to: center, fadeIntoFolder: true, runGridCleanup: false)
+                if let landedFolderIdx {
+                    let center = cellCenter(for: landedFolderIdx, pageIndex: pageOf(index: landedFolderIdx))
+                    animateOverlayLanding(to: center, fadeIntoFolder: true, runGridCleanup: false)
+                } else {
+                    finishOverlayLandingImmediately(runGridCleanup: false)
+                }
                 return
             }
             appStore.isDragCreatingFolder = false
@@ -1027,6 +1089,9 @@ struct LaunchpadView: View {
         let resolvedTarget: Int = {
             if let pending = pendingDropIndex, pending >= 0, pending < sourceItems.count {
                 return pending
+            }
+            if let candidate = pendingReorderCandidateIndex, candidate >= 0, candidate < sourceItems.count {
+                return candidate
             }
             if let idx = indexAt(point: dragOverlay.position, pageIndex: appStore.currentPage),
                idx >= pageStart, idx < pageEnd {
@@ -1163,14 +1228,43 @@ struct LaunchpadView: View {
         return currentItems.indices.contains(globalIndex) ? globalIndex : nil
     }
 
-    private func isPointInCenterArea(point: CGPoint, targetIndex: Int, pageIndex: Int) -> Bool {
-        let center = cellCenter(for: targetIndex, pageIndex: pageIndex)
-        let areaSide = gridMetrics.iconSize * 1.15
+    /// Hit-tests against the actual visual icon position inside a cell (accounting for the
+    /// label height below the icon), with slight hysteresis once locked onto a target so
+    /// creating or dropping into a folder feels effortless while keeping generous reorder gaps.
+    private func isPointInFolderHoverZone(
+        point: CGPoint,
+        targetIndex: Int,
+        pageIndex: Int,
+        isAlreadyTargeted: Bool
+    ) -> Bool {
+        let origin = cellOrigin(for: targetIndex, pageIndex: pageIndex)
+        let centerX = origin.x + gridMetrics.columnWidth / 2
+        let cellCenterY = origin.y + gridMetrics.appHeight / 2
+
+        // Match LaunchpadItemButton's vertical layout: when the name label sits below the icon,
+        // the icon graphic's visual center sits ~12–14pt above the cell's geometric center.
+        let iconCenterY: CGFloat = appStore.showAppNameBelowIcon
+            ? max(origin.y + gridMetrics.iconSize / 2, cellCenterY - 14)
+            : cellCenterY
+
+        let hysteresis: CGFloat = isAlreadyTargeted ? 6 : 0
+        let baseWidth: CGFloat
+        let baseHeight: CGFloat
+        if appStore.isOptionFolderMode {
+            baseWidth = min(gridMetrics.columnWidth + config.columnSpacing * 0.6, max(gridMetrics.iconSize * 1.2, 64))
+            baseHeight = min(gridMetrics.appHeight + config.rowSpacing * 0.6, max(gridMetrics.iconSize * 1.2, 64))
+        } else {
+            baseWidth = min(gridMetrics.columnWidth * 0.90, max(gridMetrics.iconSize * 1.04, 56))
+            baseHeight = min(gridMetrics.appHeight * 0.88, max(gridMetrics.iconSize * 1.04, 56))
+        }
+
+        let width = baseWidth + hysteresis * 2
+        let height = baseHeight + hysteresis * 2
         let rect = CGRect(
-            x: center.x - areaSide / 2,
-            y: center.y - areaSide / 2,
-            width: areaSide,
-            height: areaSide
+            x: centerX - width / 2,
+            y: iconCenterY - height / 2,
+            width: width,
+            height: height
         )
         return rect.contains(point)
     }

@@ -187,9 +187,12 @@ private struct AppIconImageView: View {
     let iconSize: CGFloat
 
     @State private var loadedImage: NSImage? = nil
+    @State private var loadedPath: String = ""
 
     var body: some View {
-        let image = IconCacheService.shared.cachedIcon(for: appPath) ?? loadedImage
+        let cached = IconCacheService.shared.cachedIcon(for: appPath)
+        let retained = (loadedPath == appPath) ? loadedImage : nil
+        let image = cached ?? retained
 
         Group {
             if let image {
@@ -203,8 +206,32 @@ private struct AppIconImageView: View {
         }
         .frame(width: iconSize, height: iconSize)
         .task(id: appPath) {
-            if IconCacheService.shared.cachedIcon(for: appPath) == nil {
-                loadedImage = await IconCacheService.shared.loadIconAsync(for: appPath)
+            // Always retain a strong reference on the mounted tile so macOS NSCache eviction
+            // under memory pressure can NEVER turn a visible icon into blank empty space!
+            if let existing = IconCacheService.shared.cachedIcon(for: appPath) {
+                if loadedPath != appPath || loadedImage !== existing {
+                    loadedImage = existing
+                    loadedPath = appPath
+                }
+                return
+            }
+            if let rendered = await IconCacheService.shared.loadIconAsync(for: appPath, queuePriority: .veryHigh) {
+                loadedImage = rendered
+                loadedPath = appPath
+                return
+            }
+            // One brief retry before falling back directly to NSWorkspace in case IconServices blinked.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            if let retried = await IconCacheService.shared.loadIconAsync(for: appPath, queuePriority: .veryHigh) {
+                loadedImage = retried
+                loadedPath = appPath
+            } else if loadedPath != appPath {
+                let fallback = NSWorkspace.shared.icon(forFile: appPath)
+                if fallback.size.width > 0 {
+                    loadedImage = fallback
+                    loadedPath = appPath
+                }
             }
         }
     }
@@ -216,11 +243,16 @@ private struct FolderIconImageView: View {
 
     @State private var loadedImage: NSImage? = nil
     @State private var loadedKey: String = ""
+    @State private var loadedContentSignature: String = ""
 
     var body: some View {
+        let contentSig = "\(folder.id):\(folder.previewAppPaths.joined(separator: "|"))"
         let cacheKey = IconCacheService.shared.folderCacheKey(for: folder, side: iconSize)
         let cached = IconCacheService.shared.cachedFolderIcon(for: folder, side: iconSize)
-        let image = cached ?? loadedImage
+        let sameSizeRetained = (loadedKey == cacheKey) ? loadedImage : nil
+        let anySizeFallback = (loadedContentSignature == contentSig ? loadedImage : nil)
+            ?? IconCacheService.shared.fallbackCachedFolderIcon(for: folder)
+        let image = cached ?? sameSizeRetained ?? anySizeFallback
 
         Group {
             if let image {
@@ -235,15 +267,17 @@ private struct FolderIconImageView: View {
         .frame(width: iconSize, height: iconSize)
         .task(id: cacheKey) {
             if let existing = IconCacheService.shared.cachedFolderIcon(for: folder, side: iconSize) {
-                if loadedKey != cacheKey {
+                if loadedKey != cacheKey || loadedImage !== existing {
                     loadedImage = existing
                     loadedKey = cacheKey
+                    loadedContentSignature = contentSig
                 }
                 return
             }
-            if let rendered = await IconCacheService.shared.loadFolderIconAsync(for: folder, side: iconSize) {
+            if let rendered = await IconCacheService.shared.loadFolderIconAsync(for: folder, side: iconSize, queuePriority: .veryHigh) {
                 loadedImage = rendered
                 loadedKey = cacheKey
+                loadedContentSignature = contentSig
             }
         }
     }

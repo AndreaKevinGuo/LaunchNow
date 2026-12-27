@@ -23,41 +23,119 @@ nonisolated enum AppMetadataResolver {
         )
     }
 
-    /// Resolves the localized display name respecting macOS system language order and modern `.loctable` files.
+    /// Resolves the localized display name strictly honoring the winning localization for the app's
+    /// active `Locale.preferredLanguages` (never leaking into lower-priority languages when the
+    /// winning language relies on base `Info.plist`, such as macOS `System Settings` or `Calculator`).
     static func resolveLocalizedName(for bundleURL: URL, bundle: Bundle? = nil, fallback: String? = nil) -> String {
         let targetBundle = bundle ?? Bundle(url: bundleURL)
 
-        // 0. Check special localized overrides from LaunchNow's own localization tables if explicitly provided.
+        // 0. Check explicit overrides from LaunchNow's own localization tables if defined for the active language.
         if let targetBundle, let special = specialCaseNameIfAny(for: targetBundle) {
             return special
         }
 
+        let baseInfoName: String? = {
+            guard let infoDict = targetBundle?.infoDictionary else { return nil }
+            return nonEmpty(infoDict["CFBundleDisplayName"] as? String)
+                ?? nonEmpty(infoDict["CFBundleName"] as? String)
+        }()
+
         if let targetBundle {
-            let preferredLangs = preferredLanguageCandidates(for: targetBundle)
+            let preferences = Locale.preferredLanguages
+            let loctable = loadMacInfoPlistLoctable(in: targetBundle)
+            let devLoc = targetBundle.developmentLocalization
 
-            // 1. Modern macOS 13–27 apps (System Settings, Notes, Calculator, etc.) use InfoPlist.loctable!
-            if let loctableName = readFromInfoPlistLoctable(in: targetBundle, preferredLanguages: preferredLangs) {
-                return loctableName
+            // Gather every real localization advertised by the bundle or present in macOS InfoPlist.loctable.
+            var availableSet = Set<String>()
+            for loc in targetBundle.localizations where loc != "Base" {
+                availableSet.insert(loc)
             }
-
-            // 2. Classic .lproj/InfoPlist.strings
-            for lang in preferredLangs {
-                if let strings = readInfoPlistStrings(in: targetBundle, for: lang),
-                   let name = nonEmpty(strings["CFBundleDisplayName"]) ?? nonEmpty(strings["CFBundleName"]) {
-                    return name
+            if let loctable {
+                for key in loctable.keys {
+                    availableSet.insert(key)
+                }
+            }
+            if let devLoc, !devLoc.isEmpty, devLoc != "Base" {
+                let devGroup = languageGroup(of: devLoc)
+                let alreadyHasDevGroup = devGroup.map { group in
+                    availableSet.contains { languageGroup(of: $0) == group }
+                } ?? false
+                if !alreadyHasDevGroup {
+                    availableSet.insert(devLoc)
                 }
             }
 
-            // 3. Bundle's localizedInfoDictionary (works when bundle matches process language)
-            if let localizedDict = targetBundle.localizedInfoDictionary,
-               let name = nonEmpty(localizedDict["CFBundleDisplayName"] as? String)
-                    ?? nonEmpty(localizedDict["CFBundleName"] as? String) {
-                return name
+            if !availableSet.isEmpty {
+                let matchedOrder = Bundle.preferredLocalizations(
+                    from: availableSet.sorted(),
+                    forPreferences: preferences
+                )
+
+                if let winner = matchedOrder.first {
+                    // 1. Exact winning localization in macOS InfoPlist.loctable (macOS 13–27 apps).
+                    if let loctable, let name = displayName(inLoctable: loctable, for: winner) {
+                        return name
+                    }
+
+                    // 2. Exact winning localization in classic .lproj/InfoPlist.strings.
+                    if let strings = readInfoPlistStrings(in: targetBundle, for: winner),
+                       let name = nonEmpty(strings["CFBundleDisplayName"]) ?? nonEmpty(strings["CFBundleName"]) {
+                        return name
+                    }
+
+                    // 3. Authoritative base Info.plist name when the winning localization matches the
+                    //    app's development localization (e.g. `en` for System Settings, Calculator,
+                    //    Image Capture, Tips, Print Center — prevents grabbing `en_AU`/`en_GB`
+                    //    "Print Centre" or falling through to `zh_CN`!).
+                    let winnerGroup = languageGroup(of: winner)
+                    let devGroup = devLoc.flatMap { languageGroup(of: $0) }
+                    if winner.caseInsensitiveCompare(devLoc ?? "") == .orderedSame ||
+                       (winnerGroup != nil && winnerGroup == devGroup && !winner.contains("_") && !winner.contains("-")),
+                       let baseInfoName {
+                        return baseInfoName
+                    }
+
+                    // 4. Same-language/script fallback ONLY (e.g. `fr_CA` -> `fr`, `zh_HK` -> `zh_TW`,
+                    //    `en_GB` -> `en`). NEVER crosses into a lower-priority language such as
+                    //    falling from `en` down to `zh_CN`!
+                    if let winnerGroup {
+                        let sameGroupSiblings = availableSet
+                            .filter { $0 != winner && languageGroup(of: $0) == winnerGroup }
+                            .sorted { lhs, rhs in
+                                let lParts = lhs.replacingOccurrences(of: "_", with: "-").split(separator: "-").count
+                                let rParts = rhs.replacingOccurrences(of: "_", with: "-").split(separator: "-").count
+                                if lParts != rParts { return lParts < rParts }
+                                return lhs < rhs
+                            }
+
+                        if let loctable {
+                            for sibling in sameGroupSiblings {
+                                if let name = displayName(inLoctable: loctable, for: sibling) {
+                                    return name
+                                }
+                            }
+                        }
+                        for sibling in sameGroupSiblings {
+                            if let strings = readInfoPlistStrings(in: targetBundle, for: sibling),
+                               let name = nonEmpty(strings["CFBundleDisplayName"]) ?? nonEmpty(strings["CFBundleName"]) {
+                                return name
+                            }
+                        }
+                    }
+
+                    // 5. Fallback to base Info.plist name before ever touching Finder's global-language APIs.
+                    if let baseInfoName {
+                        return baseInfoName
+                    }
+                }
             }
         }
 
-        // 4. Ask macOS LaunchServices / FileManager for the system-localized display name BEFORE falling back
-        // to the unlocalized English Info.plist! (Fixes English-only app names on macOS Sequoia/Tahoe!)
+        // 5. Fallback to unlocalized Info.plist name before consulting Finder's global-language APIs.
+        if let baseInfoName {
+            return baseInfoName
+        }
+
         if let values = try? bundleURL.resourceValues(forKeys: [.localizedNameKey]),
            let localized = nonEmpty(stripAppExtension(values.localizedName)) {
             return localized
@@ -66,13 +144,6 @@ nonisolated enum AppMetadataResolver {
         let fsDisplay = stripAppExtension(FileManager.default.displayName(atPath: bundleURL.path))
         if let fsName = nonEmpty(fsDisplay) {
             return fsName
-        }
-
-        // 5. Fallback to unlocalized Info.plist or filename.
-        if let infoDict = targetBundle?.infoDictionary,
-           let name = nonEmpty(infoDict["CFBundleDisplayName"] as? String)
-                ?? nonEmpty(infoDict["CFBundleName"] as? String) {
-            return name
         }
 
         return fallback ?? bundleURL.deletingPathExtension().lastPathComponent
@@ -102,83 +173,88 @@ nonisolated enum AppMetadataResolver {
         return trimmed
     }
 
-    /// Builds an ordered list of candidate localization identifiers matching `Locale.preferredLanguages`.
-    private static func preferredLanguageCandidates(for bundle: Bundle) -> [String] {
-        var candidates: [String] = []
-        var seen = Set<String>()
+    /// Maps a localization identifier (including legacy names like `"English"` and Chinese scripts)
+    /// to a script-aware language group so `zh-Hans` never mixes with `zh-Hant` and `en` never leaks to `zh`.
+    private static func languageGroup(of raw: String) -> String? {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard !lower.isEmpty else { return nil }
 
-        func appendUnique(_ raw: String) {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            let key = trimmed.lowercased()
-            if seen.insert(key).inserted {
-                candidates.append(trimmed)
-            }
+        switch lower {
+        case "english": return "en"
+        case "french": return "fr"
+        case "german": return "de"
+        case "japanese": return "ja"
+        case "spanish": return "es"
+        case "italian": return "it"
+        case "dutch": return "nl"
+        case "korean": return "ko"
+        case "russian": return "ru"
+        case "portuguese": return "pt"
+        case "simplified chinese", "zh-hans", "zh-cn", "zh-sg": return "zh-hans"
+        case "traditional chinese", "zh-hant", "zh-tw", "zh-hk", "zh-mo": return "zh-hant"
+        default: break
         }
 
-        for pref in Locale.preferredLanguages {
-            appendUnique(pref)
-            // Normalize BCP-47 variants: e.g. "zh-Hans-CN" -> "zh-Hans", "zh_CN", "zh"
-            let locale = Locale(identifier: pref)
-            let langCode = locale.language.languageCode?.identifier
-            let scriptCode = locale.language.script?.identifier
-            let regionCode = locale.region?.identifier
-
-            if let langCode, let scriptCode {
-                appendUnique("\(langCode)-\(scriptCode)")
-                appendUnique("\(langCode)_\(scriptCode)")
+        let parts = lower.split(separator: "-")
+        guard let lang = parts.first else { return nil }
+        if lang == "zh" {
+            if parts.contains("hant") || parts.contains("tw") || parts.contains("hk") || parts.contains("mo") {
+                return "zh-hant"
             }
-            if let langCode, let regionCode {
-                appendUnique("\(langCode)-\(regionCode)")
-                appendUnique("\(langCode)_\(regionCode)")
+            if parts.contains("hans") || parts.contains("cn") || parts.contains("sg") {
+                return "zh-hans"
             }
-            if let langCode {
-                if langCode == "zh", scriptCode == "Hans" {
-                    appendUnique("zh_CN")
-                } else if langCode == "zh", scriptCode == "Hant" {
-                    appendUnique("zh_TW")
-                    appendUnique("zh_HK")
-                }
-                appendUnique(langCode)
-            }
+            return "zh-hans"
         }
-
-        if let dev = bundle.developmentLocalization {
-            appendUnique(dev)
-        }
-        appendUnique("en")
-        return candidates
+        return String(lang)
     }
 
-    /// Reads localized `CFBundleDisplayName` / `CFBundleName` from modern macOS `InfoPlist.loctable`.
-    private static func readFromInfoPlistLoctable(in bundle: Bundle, preferredLanguages: [String]) -> String? {
+    /// Loads `InfoPlist.loctable`, excluding non-macOS device overrides (`~iphone`, `~ipad`, etc.)
+    /// while preferring explicit `~mac` entries when present.
+    private static func loadMacInfoPlistLoctable(in bundle: Bundle) -> [String: [String: Any]]? {
         guard let loctableURL = bundle.url(forResource: "InfoPlist", withExtension: "loctable"),
               let root = NSDictionary(contentsOf: loctableURL) as? [String: Any] else {
             return nil
         }
 
-        // Map lowercased keys to actual keys for case-insensitive lookup.
-        var keyByLower: [String: String] = [:]
-        keyByLower.reserveCapacity(root.count)
-        for key in root.keys {
-            keyByLower[key.lowercased()] = key
-        }
+        var result: [String: [String: Any]] = [:]
+        var macOverrides: [String: [String: Any]] = [:]
 
-        for lang in preferredLanguages {
-            let lower = lang.lowercased()
-            let altUnderscore = lower.replacingOccurrences(of: "-", with: "_")
-            let altHyphen = lower.replacingOccurrences(of: "_", with: "-")
-
-            let matchedKey = keyByLower[lower] ?? keyByLower[altUnderscore] ?? keyByLower[altHyphen]
-            if let matchedKey,
-               let entry = root[matchedKey] as? [String: Any] {
-                if let name = nonEmpty(entry["CFBundleDisplayName"] as? String)
-                    ?? nonEmpty(entry["CFBundleName"] as? String) {
-                    return name
+        for (rawKey, rawValue) in root {
+            guard rawKey != "LocProvenance", let dict = rawValue as? [String: Any] else { continue }
+            if let tildeIndex = rawKey.firstIndex(of: "~") {
+                let suffix = rawKey[tildeIndex...].lowercased()
+                if suffix == "~mac" {
+                    let baseKey = String(rawKey[..<tildeIndex])
+                    macOverrides[baseKey] = dict
                 }
+                continue
             }
+            result[rawKey] = dict
         }
-        return nil
+
+        for (key, dict) in macOverrides {
+            result[key] = dict
+        }
+        return result.isEmpty ? nil : result
+    }
+
+    private static func displayName(inLoctable loctable: [String: [String: Any]], for localization: String) -> String? {
+        let lower = localization.lowercased()
+        let altUnderscore = lower.replacingOccurrences(of: "-", with: "_")
+        let altHyphen = lower.replacingOccurrences(of: "_", with: "-")
+
+        guard let entry = loctable.first(where: { key, _ in
+            let k = key.lowercased()
+            return k == lower || k == altUnderscore || k == altHyphen
+        })?.value else {
+            return nil
+        }
+
+        return nonEmpty(entry["CFBundleDisplayName"] as? String)
+            ?? nonEmpty(entry["CFBundleName"] as? String)
     }
 
     private static func readInfoPlistStrings(in bundle: Bundle, for languageCode: String) -> [String: String]? {
