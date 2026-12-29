@@ -401,7 +401,7 @@ final class PersistenceService {
             }
         }
 
-        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.1"
         let backup = LaunchNowBackup(
             formatVersion: LaunchNowBackup.currentFormatVersion,
             appVersion: appVersion,

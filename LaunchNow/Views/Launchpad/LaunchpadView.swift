@@ -56,9 +56,11 @@ struct LaunchpadView: View {
     @State private var wheelLastDirection: Int = 0
     @State private var wheelLastFlipUptime: TimeInterval = 0
     @State private var activeScrollSettleToken: UUID = UUID()
-
-    // Cached pages
-    @State private var cachedPages: [[LaunchpadItem]] = []
+    @State private var isPotentialEmptySpacePan: Bool = false
+    @State private var isPanningEmptySpace: Bool = false
+    @State private var emptyPanStartPoint: CGPoint = .zero
+    @State private var emptyPanLastX: CGFloat = 0
+    @State private var lastEmptySpacePanEndUptime: TimeInterval = 0
 
     private let dragActivationDistance: CGFloat = 6.0
     private let reorderDwellDelay: TimeInterval = 0.18
@@ -91,12 +93,7 @@ struct LaunchpadView: View {
     }
 
     private var pages: [[LaunchpadItem]] {
-        if draggingItem != nil {
-            return LayoutEngine.paginate(visualItems, itemsPerPage: config.itemsPerPage)
-        }
-        return cachedPages.isEmpty
-            ? LayoutEngine.paginate(filteredItems, itemsPerPage: config.itemsPerPage)
-            : cachedPages
+        LayoutEngine.paginate(currentItems, itemsPerPage: config.itemsPerPage)
     }
 
     var body: some View {
@@ -170,21 +167,44 @@ struct LaunchpadView: View {
         }
         .padding()
         .background {
-            Color.clear
-                .background(
-                    .ultraThinMaterial.opacity(appStore.materialOpacity),
-                    in: RoundedRectangle(cornerRadius: appStore.isFullscreenMode ? 0 : 30)
-                )
-            Color.clear
-                .glassEffect(
-                    .clear,
-                    in: RoundedRectangle(cornerRadius: appStore.isFullscreenMode ? 0 : 30)
-                )
+            if appStore.isFullscreenMode {
+                // Bleed the Liquid Glass layer slightly beyond the screen edges inside a clipped
+                // container so `.glassEffect(.clear)` keeps its exact optical appearance while its
+                // top/bottom/side specular bezel rim sits completely off-screen.
+                GeometryReader { bgGeo in
+                    let edgeBleed: CGFloat = 24
+                    ZStack {
+                        Color.clear
+                            .background(.ultraThinMaterial.opacity(appStore.materialOpacity))
+                        Color.clear
+                            .glassEffect(.clear, in: Rectangle())
+                    }
+                    .frame(
+                        width: bgGeo.size.width + edgeBleed * 2,
+                        height: bgGeo.size.height + edgeBleed * 2
+                    )
+                    .position(x: bgGeo.size.width / 2, y: bgGeo.size.height / 2)
+                }
+                .ignoresSafeArea()
+                .clipped()
+            } else {
+                ZStack {
+                    Color.clear
+                        .background(
+                            .ultraThinMaterial.opacity(appStore.materialOpacity),
+                            in: RoundedRectangle(cornerRadius: 30)
+                        )
+                    Color.clear
+                        .glassEffect(
+                            .clear,
+                            in: RoundedRectangle(cornerRadius: 30)
+                        )
+                }
+            }
         }
         .ignoresSafeArea()
         .overlay(overlayLayers)
         .onChange(of: appStore.layoutVersion) { _, _ in
-            rebuildPages()
             guard draggingItem == nil else { return }
             clampSelection()
             let maxPage = max(0, pages.count - 1)
@@ -194,7 +214,6 @@ struct LaunchpadView: View {
         }
         .onChange(of: appStore.items) { _, _ in
             guard draggingItem == nil else { return }
-            rebuildPages()
             clampSelection()
             let maxPage = max(0, pages.count - 1)
             if appStore.currentPage > maxPage {
@@ -202,7 +221,6 @@ struct LaunchpadView: View {
             }
         }
         .onChange(of: appStore.filteredItems) { _, newItems in
-            rebuildPages()
             if !appStore.searchText.isEmpty {
                 selectedIndex = newItems.indices.first(where: { !newItems[$0].isEmpty })
                 isKeyboardNavigationActive = selectedIndex != nil
@@ -216,7 +234,6 @@ struct LaunchpadView: View {
             }
         }
         .onAppear {
-            rebuildPages()
             setupMonitorsAndObservers()
             appStore.preloadVisibleIcons(folderIconSide: max(72, gridMetrics.iconSize))
         }
@@ -248,6 +265,10 @@ struct LaunchpadView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !isPanningEmptySpace,
+                          (ProcessInfo.processInfo.systemUptime - lastEmptySpacePanEndUptime) > 0.15 else {
+                        return
+                    }
                     NSApp.keyWindow?.makeFirstResponder(nil)
                     if appStore.isFullscreenMode,
                        appStore.openFolder == nil,
@@ -278,10 +299,6 @@ struct LaunchpadView: View {
                                 guard appStore.isDragCreatingFolder, let idx = folderHoverCandidateIndex else { return nil }
                                 return (idx / config.itemsPerPage) == pageIndex ? (idx % config.itemsPerPage) : nil
                             }()
-                            let pagePendingDropLocal: Int? = {
-                                guard let idx = pendingDropIndex else { return nil }
-                                return (idx / config.itemsPerPage) == pageIndex ? (idx % config.itemsPerPage) : nil
-                            }()
                             let pageHasSpringTarget: String? = {
                                 guard let targetID = springHover.activeCueTargetID,
                                       pageItems.contains(where: { $0.id == targetID }) else { return nil }
@@ -303,8 +320,7 @@ struct LaunchpadView: View {
                                 springHoverTargetID: pageHasSpringTarget,
                                 springHoverToken: springHover.cueToken,
                                 springHoverDuration: springHover.ringFillDuration,
-                                pendingDropLocalOffset: pagePendingDropLocal,
-                                animateReorder: draggingItem != nil,
+                                animateLayout: settlingItemID == nil && appStore.searchText.isEmpty,
                                 folders: appStore.folders,
                                 onTapItem: { item in
                                     if draggingItem == nil { handleItemTap(item) }
@@ -435,10 +451,6 @@ struct LaunchpadView: View {
             }
         }
         .animation(LNAnimations.folder, value: isFolderOpen)
-    }
-
-    private func rebuildPages() {
-        cachedPages = LayoutEngine.paginate(filteredItems, itemsPerPage: config.itemsPerPage)
     }
 
     private func captureGridGeometry(_ geo: GeometryProxy, metrics: GridMetrics) {
@@ -576,6 +588,8 @@ struct LaunchpadView: View {
                 selectedIndex = nil
                 isKeyboardNavigationActive = false
                 activeScrollSettleToken = UUID()
+                isPotentialEmptySpacePan = false
+                isPanningEmptySpace = false
                 InteractionFlags.isPagingActive = false
                 pageIndicatorCoordinator.setPending(nil)
                 scrollCoordinator.resetAll()
@@ -606,20 +620,37 @@ struct LaunchpadView: View {
     private func setupDragMonitors() {
         if let existing = dragEventMonitor { NSEvent.removeMonitor(existing) }
         dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { event in
-            guard !isHandoffDragging, !isFolderOpen, !appStore.isSetting, appStore.searchText.isEmpty else {
+            guard !isHandoffDragging, !isFolderOpen, !appStore.isSetting else {
                 return event
             }
             switch event.type {
             case .leftMouseDown:
-                guard draggingItem == nil, !isSettlingDrop else { return event }
+                guard draggingItem == nil, !isSettlingDrop,
+                      event.window == NSApp.keyWindow,
+                      event.window?.attachedSheet == nil,
+                      NSApp.modalWindow == nil else {
+                    return event
+                }
+                isPotentialEmptySpacePan = false
+                isPanningEmptySpace = false
                 let localPoint = convertScreenToGrid(NSEvent.mouseLocation)
                 if let idx = indexAt(point: localPoint, pageIndex: appStore.currentPage),
-                   currentItems.indices.contains(idx) {
-                    let item = currentItems[idx]
-                    if !item.isEmpty {
-                        dragMouseDownItem = item
+                   currentItems.indices.contains(idx),
+                   !currentItems[idx].isEmpty,
+                   isPointInsideCellVisualRect(localPoint, index: idx, pageIndex: appStore.currentPage) {
+                    if appStore.searchText.isEmpty {
+                        dragMouseDownItem = currentItems[idx]
                         dragMouseDownLocation = localPoint
                     }
+                } else if pages.count > 1,
+                          localPoint.y >= 0,
+                          localPoint.y <= gridMetrics.containerSize.height,
+                          (config.isFullscreen || (localPoint.x >= 0 && localPoint.x <= gridMetrics.containerSize.width)) {
+                    // Empty grid slot, inter-icon gap, or (in fullscreen) empty side margin — eligible for click-drag paging.
+                    // In windowed mode, stay inside `gridGeo` so outer window-resize borders are never intercepted.
+                    isPotentialEmptySpacePan = true
+                    emptyPanStartPoint = localPoint
+                    emptyPanLastX = localPoint.x
                 }
                 return event
 
@@ -629,7 +660,14 @@ struct LaunchpadView: View {
                     applyDragUpdate(at: localPoint)
                     return nil
                 }
-                if let candidate = dragMouseDownItem {
+                if isPanningEmptySpace {
+                    let deltaX = localPoint.x - emptyPanLastX
+                    emptyPanLastX = localPoint.x
+                    let pageWidth = max(1, gridMetrics.effectivePageWidth)
+                    applyInteractivePageDelta(deltaX, pageWidth: pageWidth)
+                    return nil
+                }
+                if let candidate = dragMouseDownItem, appStore.searchText.isEmpty {
                     let dist = hypot(localPoint.x - dragMouseDownLocation.x, localPoint.y - dragMouseDownLocation.y)
                     if dist >= dragActivationDistance {
                         var tx = Transaction()
@@ -648,13 +686,34 @@ struct LaunchpadView: View {
                         applyDragUpdate(at: localPoint)
                         return nil
                     }
+                } else if isPotentialEmptySpacePan {
+                    let dx = localPoint.x - emptyPanStartPoint.x
+                    let dy = localPoint.y - emptyPanStartPoint.y
+                    if hypot(dx, dy) >= dragActivationDistance {
+                        if abs(dx) >= abs(dy) * 0.65 && pages.count > 1 {
+                            let pageWidth = max(1, gridMetrics.effectivePageWidth)
+                            isPanningEmptySpace = true
+                            isPotentialEmptySpacePan = false
+                            emptyPanLastX = localPoint.x
+                            beginInteractivePagePan(pageWidth: pageWidth)
+                            applyInteractivePageDelta(dx, pageWidth: pageWidth)
+                            return nil
+                        } else {
+                            isPotentialEmptySpacePan = false
+                        }
+                    }
                 }
                 return event
 
             case .leftMouseUp:
                 dragMouseDownItem = nil
+                isPotentialEmptySpacePan = false
                 if draggingItem != nil {
                     finalizeDragOperation()
+                    return nil
+                }
+                if isPanningEmptySpace {
+                    finishEmptySpacePan()
                     return nil
                 }
                 return event
@@ -667,10 +726,13 @@ struct LaunchpadView: View {
         if let existing = globalMouseUpMonitor { NSEvent.removeMonitor(existing) }
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { _ in
             Task { @MainActor in
+                isPotentialEmptySpacePan = false
                 if handoffEventMonitor != nil {
                     finalizeHandoffDrag()
                 } else if draggingItem != nil {
                     finalizeDragOperation()
+                } else if isPanningEmptySpace {
+                    finishEmptySpacePan()
                 }
             }
         }
@@ -825,7 +887,6 @@ struct LaunchpadView: View {
                 )
             } else {
                 clearFolderTargetOnly()
-                // Folders cannot be dropped into apps — shift immediately for crisp reordering.
                 if !dragging.isFolder {
                     scheduleReorder(to: hoveringIndex)
                 } else {
@@ -850,7 +911,6 @@ struct LaunchpadView: View {
 
         case .empty:
             clearFolderTargetOnly()
-            // Moving into an already-empty slot or existing placeholder gap can shift without delay.
             commitReorderImmediately(to: hoveringIndex)
         }
     }
@@ -864,7 +924,6 @@ struct LaunchpadView: View {
         isInFolderZone: Bool
     ) {
         if isInFolderZone {
-            // Cancel any pending gap-shift so the target icon stays pinned right under the cursor!
             cancelPendingReorder()
             if activeFolderHoverItemID != targetItemID { activeFolderHoverItemID = targetItemID }
             if folderHoverCandidateIndex != hoveringIndex { folderHoverCandidateIndex = hoveringIndex }
@@ -881,9 +940,6 @@ struct LaunchpadView: View {
                 )
             }
         } else {
-            // Cursor is in the edge/gap outside the icon body: clear folder target and wait briefly
-            // (`reorderDwellDelay`) before shifting icons aside so moving straight onto an icon never
-            // kicks the target icon out from under the cursor!
             clearFolderTargetOnly()
             if appStore.isOptionFolderMode {
                 cancelPendingReorder()
@@ -1018,22 +1074,22 @@ struct LaunchpadView: View {
         }
 
         // 2. Quick-drop onto another app (create folder) or onto an existing folder (add to folder):
-        //    glide smoothly into folder center while scaling down cleanly into the folder.
+        //    animate the main grid smoothly closing the vacated gap while the floating icon glides
+        //    and scales cleanly into the target folder center!
         if appStore.isDragCreatingFolder, case .app(let draggedApp) = dragging {
             if let targetApp = appStore.folderCreationTarget {
                 let insertAt = appStore.items.firstIndex(where: { $0.appInfoIfApp?.id == targetApp.id })
-                let newFolder = appStore.createFolder(with: [targetApp, draggedApp], insertAt: insertAt)
-                let folderIndex = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == newFolder.id })
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
+                resetDragPagingState()
+                let newFolder: FolderInfo = withAnimation(LNAnimations.layout) {
+                    let created = appStore.createFolder(with: [targetApp, draggedApp], insertAt: insertAt, animated: false)
                     draggingItem = nil
                     dragSourceItems = nil
                     pendingDropIndex = nil
                     dragOriginalIndex = nil
                     clearHoveringState()
-                    resetDragPagingState()
+                    return created
                 }
+                let folderIndex = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == newFolder.id })
                 if let folderIndex {
                     let center = cellCenter(for: folderIndex, pageIndex: pageOf(index: folderIndex))
                     animateOverlayLanding(to: center, fadeIntoFolder: true, runGridCleanup: false)
@@ -1047,18 +1103,16 @@ struct LaunchpadView: View {
                       case .folder(let fallbackFolder) = currentItems[hoverIdx] else { return nil }
                 return fallbackFolder
             }() {
-                appStore.addAppToFolder(draggedApp, folder: targetFolder)
-                let landedFolderIdx = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == targetFolder.id })
-                var tx = Transaction()
-                tx.disablesAnimations = true
-                withTransaction(tx) {
+                resetDragPagingState()
+                withAnimation(LNAnimations.layout) {
+                    appStore.addAppToFolder(draggedApp, folder: targetFolder, animated: false)
                     draggingItem = nil
                     dragSourceItems = nil
                     pendingDropIndex = nil
                     dragOriginalIndex = nil
                     clearHoveringState()
-                    resetDragPagingState()
                 }
+                let landedFolderIdx = appStore.items.firstIndex(where: { $0.folderInfoIfFolder?.id == targetFolder.id })
                 if let landedFolderIdx {
                     let center = cellCenter(for: landedFolderIdx, pageIndex: pageOf(index: landedFolderIdx))
                     animateOverlayLanding(to: center, fadeIntoFolder: true, runGridCleanup: false)
@@ -1120,7 +1174,6 @@ struct LaunchpadView: View {
             } else {
                 appStore.moveItemAcrossPagesWithCascade(item: dragging, to: boundedTarget, using: sourceItems, animated: false)
             }
-            rebuildPages()
         }
 
         // Look up the EXACT final post-compaction slot so the landing glide aligns 1:1 with the real tile!
@@ -1228,6 +1281,19 @@ struct LaunchpadView: View {
         return currentItems.indices.contains(globalIndex) ? globalIndex : nil
     }
 
+    /// Returns true only when `point` falls inside the visual bounds of the cell at `index`
+    /// (excluding inter-column and inter-row spacing gaps, which count as empty grid space).
+    private func isPointInsideCellVisualRect(_ point: CGPoint, index: Int, pageIndex: Int) -> Bool {
+        let origin = cellOrigin(for: index, pageIndex: pageIndex)
+        let rect = CGRect(
+            x: origin.x,
+            y: origin.y,
+            width: gridMetrics.columnWidth,
+            height: gridMetrics.appHeight
+        )
+        return rect.contains(point)
+    }
+
     /// Hit-tests against the actual visual icon position inside a cell (accounting for the
     /// label height below the icon), with slight hysteresis once locked onto a target so
     /// creating or dropping into a folder feels effortless while keeping generous reorder gaps.
@@ -1241,10 +1307,8 @@ struct LaunchpadView: View {
         let centerX = origin.x + gridMetrics.columnWidth / 2
         let cellCenterY = origin.y + gridMetrics.appHeight / 2
 
-        // Match LaunchpadItemButton's vertical layout: when the name label sits below the icon,
-        // the icon graphic's visual center sits ~12–14pt above the cell's geometric center.
         let iconCenterY: CGFloat = appStore.showAppNameBelowIcon
-            ? max(origin.y + gridMetrics.iconSize / 2, cellCenterY - 14)
+            ? max(origin.y + gridMetrics.iconSize / 2, cellCenterY - 12)
             : cellCenterY
 
         let hysteresis: CGFloat = isAlreadyTargeted ? 6 : 0
@@ -1342,13 +1406,107 @@ struct LaunchpadView: View {
         pageFlipCooldown.reset()
         activeScrollSettleToken = UUID()
         isHandoffDragging = false
+        isPotentialEmptySpacePan = false
+        isPanningEmptySpace = false
         InteractionFlags.isPagingActive = false
         pageIndicatorCoordinator.setPending(nil)
         scrollCoordinator.resetAll()
         mountedCenterPage = appStore.currentPage
     }
 
-    // MARK: - Zero-Diff 120Hz Scroll & Trackpad Paging
+    // MARK: - Zero-Diff 120Hz Interactive Paging (Trackpad Swipe & Empty-Space Drag)
+
+    private func beginInteractivePagePan(pageWidth: CGFloat) {
+        activeScrollSettleToken = UUID()
+        // If interrupting an in-flight settle glide, commit the settled destination first.
+        if let pendingPage = scrollCoordinator.pendingSettleTargetPage {
+            commitSettledPageImmediately(pendingPage)
+        } else {
+            let currentOffset = scrollCoordinator.renderedOffset
+            if currentOffset <= -pageWidth / 2 {
+                let next = min(appStore.currentPage + 1, max(0, pages.count - 1))
+                commitSettledPageImmediately(next)
+            } else if currentOffset >= pageWidth / 2 {
+                let prev = max(appStore.currentPage - 1, 0)
+                commitSettledPageImmediately(prev)
+            }
+        }
+        InteractionFlags.isPagingActive = true
+        scrollCoordinator.beginInteractiveGesture()
+    }
+
+    private func applyInteractivePageDelta(_ delta: CGFloat, pageWidth: CGFloat) {
+        InteractionFlags.isPagingActive = true
+        scrollCoordinator.accumulatedScrollX += delta
+        var proposed = scrollCoordinator.accumulatedScrollX
+        let atFirst = appStore.currentPage <= 0
+        let atLast = appStore.currentPage >= max(0, pages.count - 1)
+
+        func rubberband(_ x: CGFloat, limit: CGFloat) -> CGFloat {
+            let d = abs(x)
+            return ((0.55 * d) / (d + limit)) * (x >= 0 ? 1 : -1) * limit
+        }
+
+        if atFirst && proposed > 0 {
+            proposed = rubberband(proposed, limit: pageWidth)
+        } else if atLast && proposed < 0 {
+            proposed = rubberband(proposed, limit: pageWidth)
+        } else {
+            proposed = max(-pageWidth, min(pageWidth, proposed))
+        }
+        scrollCoordinator.recordDelta(delta, proposedOffset: proposed)
+    }
+
+    private func settleInteractivePagePan(pageWidth: CGFloat, distanceThreshold: CGFloat) {
+        let settleToken = activeScrollSettleToken
+        let total = scrollCoordinator.accumulatedScrollX
+        let velocity = scrollCoordinator.recentVelocityX
+
+        let isFastNextFlick = velocity <= -flickVelocityThreshold && total < -16
+        let isFastPrevFlick = velocity >= flickVelocityThreshold && total > 16
+
+        let oldPage = appStore.currentPage
+        let targetPage: Int
+        if total <= -distanceThreshold || isFastNextFlick {
+            targetPage = min(oldPage + 1, max(0, pages.count - 1))
+        } else if total >= distanceThreshold || isFastPrevFlick {
+            targetPage = max(oldPage - 1, 0)
+        } else {
+            targetPage = oldPage
+        }
+
+        // ZERO-DIFF SETTLE ANIMATION:
+        // Glide `scrollCoordinator.renderedOffset` smoothly to the target page offset FIRST
+        // (ZERO `LaunchpadView.body` evaluations, ZERO view creation/destruction during the entire slide!),
+        // then commit `currentPage` + `mountedCenterPage` atomically once resting!
+        let targetOffset = CGFloat(oldPage - targetPage) * pageWidth
+        scrollCoordinator.finishInteractiveGesture()
+
+        if abs(scrollCoordinator.renderedOffset - targetOffset) < 0.5 {
+            InteractionFlags.isPagingActive = false
+            commitSettledPageImmediately(targetPage)
+            return
+        }
+
+        scrollCoordinator.pendingSettleTargetPage = targetPage
+        pageIndicatorCoordinator.setPending(targetPage)
+
+        withAnimation(LNAnimations.smooth, completionCriteria: .logicallyComplete) {
+            scrollCoordinator.publishImmediately(targetOffset)
+        } completion: {
+            guard activeScrollSettleToken == settleToken else { return }
+            InteractionFlags.isPagingActive = false
+            commitSettledPageImmediately(targetPage)
+        }
+    }
+
+    private func finishEmptySpacePan() {
+        isPanningEmptySpace = false
+        isPotentialEmptySpacePan = false
+        lastEmptySpacePanEndUptime = ProcessInfo.processInfo.systemUptime
+        let pageWidth = max(1, gridMetrics.effectivePageWidth)
+        settleInteractivePagePan(pageWidth: pageWidth, distanceThreshold: pageWidth * 0.15)
+    }
 
     private func handleScroll(
         deltaX: CGFloat,
@@ -1358,7 +1516,7 @@ struct LaunchpadView: View {
         isPrecise: Bool,
         pageWidth: CGFloat
     ) {
-        guard !isFolderOpen, !appStore.isSetting else { return }
+        guard !isFolderOpen, !appStore.isSetting, !isPanningEmptySpace else { return }
 
         if !isPrecise {
             let primaryDelta = abs(deltaX) >= abs(deltaY) ? deltaX : -deltaY
@@ -1384,86 +1542,14 @@ struct LaunchpadView: View {
 
         switch phase {
         case .began:
-            activeScrollSettleToken = UUID()
-            // If interrupting an in-flight settle glide, commit the settled destination first.
-            if let pendingPage = scrollCoordinator.pendingSettleTargetPage {
-                commitSettledPageImmediately(pendingPage)
-            } else {
-                let currentOffset = scrollCoordinator.renderedOffset
-                if currentOffset <= -pageWidth / 2 {
-                    let next = min(appStore.currentPage + 1, max(0, pages.count - 1))
-                    commitSettledPageImmediately(next)
-                } else if currentOffset >= pageWidth / 2 {
-                    let prev = max(appStore.currentPage - 1, 0)
-                    commitSettledPageImmediately(prev)
-                }
-            }
-            InteractionFlags.isPagingActive = true
-            scrollCoordinator.beginInteractiveGesture()
+            beginInteractivePagePan(pageWidth: pageWidth)
 
         case .changed:
-            InteractionFlags.isPagingActive = true
-            scrollCoordinator.accumulatedScrollX += delta
-            var proposed = scrollCoordinator.accumulatedScrollX
-            let atFirst = appStore.currentPage <= 0
-            let atLast = appStore.currentPage >= max(0, pages.count - 1)
-
-            func rubberband(_ x: CGFloat, limit: CGFloat) -> CGFloat {
-                let d = abs(x)
-                return ((0.55 * d) / (d + limit)) * (x >= 0 ? 1 : -1) * limit
-            }
-
-            if atFirst && proposed > 0 {
-                proposed = rubberband(proposed, limit: pageWidth)
-            } else if atLast && proposed < 0 {
-                proposed = rubberband(proposed, limit: pageWidth)
-            } else {
-                proposed = max(-pageWidth, min(pageWidth, proposed))
-            }
-            scrollCoordinator.recordDelta(delta, proposedOffset: proposed)
+            applyInteractivePageDelta(delta, pageWidth: pageWidth)
 
         case .ended, .cancelled:
-            let settleToken = activeScrollSettleToken
             let threshold = pageWidth * (0.0225 / max(appStore.scrollSensitivity, 0.005))
-            let total = scrollCoordinator.accumulatedScrollX
-            let velocity = scrollCoordinator.recentVelocityX
-
-            let isFastNextFlick = velocity <= -flickVelocityThreshold && total < -16
-            let isFastPrevFlick = velocity >= flickVelocityThreshold && total > 16
-
-            let oldPage = appStore.currentPage
-            let targetPage: Int
-            if total <= -threshold || isFastNextFlick {
-                targetPage = min(oldPage + 1, max(0, pages.count - 1))
-            } else if total >= threshold || isFastPrevFlick {
-                targetPage = max(oldPage - 1, 0)
-            } else {
-                targetPage = oldPage
-            }
-
-            // ZERO-DIFF SETTLE ANIMATION:
-            // Glide `scrollCoordinator.renderedOffset` smoothly to the target page offset FIRST
-            // (ZERO `LaunchpadView.body` evaluations, ZERO view creation/destruction during the entire slide!),
-            // then commit `currentPage` + `mountedCenterPage` atomically once resting!
-            let targetOffset = CGFloat(oldPage - targetPage) * pageWidth
-            scrollCoordinator.finishInteractiveGesture()
-
-            if abs(scrollCoordinator.renderedOffset - targetOffset) < 0.5 {
-                InteractionFlags.isPagingActive = false
-                commitSettledPageImmediately(targetPage)
-                return
-            }
-
-            scrollCoordinator.pendingSettleTargetPage = targetPage
-            pageIndicatorCoordinator.setPending(targetPage)
-
-            withAnimation(LNAnimations.smooth, completionCriteria: .logicallyComplete) {
-                scrollCoordinator.publishImmediately(targetOffset)
-            } completion: {
-                guard activeScrollSettleToken == settleToken else { return }
-                InteractionFlags.isPagingActive = false
-                commitSettledPageImmediately(targetPage)
-            }
+            settleInteractivePagePan(pageWidth: pageWidth, distanceThreshold: threshold)
 
         default:
             break
@@ -1785,8 +1871,7 @@ private struct LaunchpadPageGrid: View, Equatable {
     let springHoverTargetID: String?
     let springHoverToken: UUID
     let springHoverDuration: TimeInterval
-    let pendingDropLocalOffset: Int?
-    let animateReorder: Bool
+    let animateLayout: Bool
     let folders: [FolderInfo]
 
     let onTapItem: (LaunchpadItem) -> Void
@@ -1809,8 +1894,7 @@ private struct LaunchpadPageGrid: View, Equatable {
         lhs.folderHoverLocalOffset == rhs.folderHoverLocalOffset &&
         lhs.springHoverTargetID == rhs.springHoverTargetID &&
         (lhs.springHoverTargetID == nil || lhs.springHoverToken == rhs.springHoverToken) &&
-        lhs.pendingDropLocalOffset == rhs.pendingDropLocalOffset &&
-        lhs.animateReorder == rhs.animateReorder &&
+        lhs.animateLayout == rhs.animateLayout &&
         lhs.folders.count == rhs.folders.count &&
         zip(lhs.folders, rhs.folders).allSatisfy { $0.id == $1.id && $0.name == $1.name } &&
         lhs.pageItems.count == rhs.pageItems.count &&
@@ -1818,6 +1902,8 @@ private struct LaunchpadPageGrid: View, Equatable {
     }
 
     var body: some View {
+        let pageOrderKey = pageItems.map(\.id)
+
         LazyVGrid(columns: config.gridItems, spacing: config.rowSpacing) {
             ForEach(Array(pageItems.enumerated()), id: \.element.id) { localOffset, item in
                 if case .empty = item {
@@ -1862,7 +1948,7 @@ private struct LaunchpadPageGrid: View, Equatable {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .animation(animateReorder ? LNAnimations.layout : nil, value: pendingDropLocalOffset)
+        .animation(animateLayout ? LNAnimations.layout : nil, value: pageOrderKey)
     }
 
     @ViewBuilder

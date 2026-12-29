@@ -554,7 +554,8 @@ final class AppStore: ObservableObject {
     func createFolder(
         with folderApps: [AppInfo],
         name: String = NSLocalizedString("Untitled", comment: "Untitled"),
-        insertAt insertIndex: Int? = nil
+        insertAt insertIndex: Int? = nil,
+        animated: Bool = true
     ) -> FolderInfo {
         let outcome = LayoutEngine.createFolder(
             items: items,
@@ -564,7 +565,7 @@ final class AppStore: ObservableObject {
             insertAt: insertIndex,
             itemsPerPage: itemsPerPage
         )
-        applyLayoutMutation(outcome.result, animated: true)
+        applyLayoutMutation(outcome.result, animated: animated)
         return outcome.createdFolder
     }
 

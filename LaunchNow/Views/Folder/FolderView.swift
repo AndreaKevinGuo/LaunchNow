@@ -249,7 +249,8 @@ struct FolderView: View {
         let recomputedColumnWidth = computeColumnWidth(containerWidth: geo.size.width, columns: columnsCount)
         let recomputedAppHeight = computeAppHeight(containerHeight: geo.size.height, columns: columnsCount)
         let columnWidth = max(recomputedColumnWidth, iconSize)
-        let appHeight = max(recomputedAppHeight, iconSize + 32)
+        let minCellHeight: CGFloat = appStore.showAppNameBelowIcon ? (iconSize + 40) : (iconSize + 20)
+        let appHeight = max(recomputedAppHeight, minCellHeight)
         let labelWidth: CGFloat = columnWidth * 0.9
         let slots = indexedSlots
 

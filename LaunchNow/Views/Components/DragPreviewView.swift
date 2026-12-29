@@ -32,7 +32,7 @@ struct DragOverlayLayer: View {
 
 /// Exact geometry-matched floating drag preview so landing at `cellCenter` with `scale == 1.0`
 /// aligns sub-pixel-for-pixel with the real `LaunchpadItemButton` underneath!
-struct DragPreviewItem: View {
+struct DragPreviewItem: View, Equatable {
     let item: LaunchpadItem
     let iconSize: CGFloat
     let labelWidth: CGFloat
@@ -40,6 +40,16 @@ struct DragPreviewItem: View {
     var showAppNameBelowIcon: Bool = true
     var scale: CGFloat = 1.18
     var showLockBadge: Bool = false
+
+    static func == (lhs: DragPreviewItem, rhs: DragPreviewItem) -> Bool {
+        lhs.item.isVisuallyEquivalent(to: rhs.item) &&
+        lhs.iconSize == rhs.iconSize &&
+        lhs.labelWidth == rhs.labelWidth &&
+        lhs.appHeight == rhs.appHeight &&
+        lhs.showAppNameBelowIcon == rhs.showAppNameBelowIcon &&
+        lhs.scale == rhs.scale &&
+        lhs.showLockBadge == rhs.showLockBadge
+    }
 
     var body: some View {
         switch item {
@@ -62,7 +72,7 @@ struct DragPreviewItem: View {
                 if showAppNameBelowIcon {
                     Text(app.name)
                         .font(.default)
-                        .lineLimit(2)
+                        .lineLimit(1, reservesSpace: true)
                         .multilineTextAlignment(.center)
                         .truncationMode(.tail)
                         .frame(width: labelWidth)
@@ -101,7 +111,7 @@ struct DragPreviewItem: View {
                 if showAppNameBelowIcon {
                     Text(folder.name)
                         .font(.default)
-                        .lineLimit(2)
+                        .lineLimit(1, reservesSpace: true)
                         .multilineTextAlignment(.center)
                         .truncationMode(.tail)
                         .frame(width: labelWidth)

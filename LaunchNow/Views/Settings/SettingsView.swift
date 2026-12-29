@@ -557,7 +557,7 @@ struct SettingsView: View {
     }
 
     private func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.1"
     }
 
     private func addCustomSearchFolder() {

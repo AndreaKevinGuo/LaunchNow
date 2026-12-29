@@ -76,7 +76,7 @@ struct LaunchpadItemButton: View {
                 if showAppNameBelowIcon {
                     Text(item.name)
                         .font(.default)
-                        .lineLimit(2)
+                        .lineLimit(1, reservesSpace: true)
                         .multilineTextAlignment(.center)
                         .truncationMode(.tail)
                         .frame(width: labelWidth)
@@ -120,6 +120,7 @@ struct LaunchpadItemButton: View {
                     )
 
                 FolderIconImageView(folder: folder, iconSize: iconSize)
+                    .equatable()
             }
 
         case .empty:
@@ -237,22 +238,40 @@ private struct AppIconImageView: View {
     }
 }
 
-private struct FolderIconImageView: View {
+private struct FolderIconImageView: View, Equatable {
     let folder: FolderInfo
     let iconSize: CGFloat
+    let cacheKey: String
+    let contentSignature: String
 
     @State private var loadedImage: NSImage? = nil
     @State private var loadedKey: String = ""
     @State private var loadedContentSignature: String = ""
+    @State private var loadedFolderID: String = ""
+
+    init(folder: FolderInfo, iconSize: CGFloat) {
+        self.folder = folder
+        self.iconSize = iconSize
+        self.cacheKey = IconCacheService.shared.folderCacheKey(for: folder, side: iconSize)
+        self.contentSignature = "\(folder.id):\(folder.previewAppPaths.joined(separator: "|"))"
+    }
+
+    /// Explicit `Equatable` comparing `cacheKey` (which encodes the first 4 app paths + size + generation)
+    /// instead of `FolderInfo.==` (which only compares `id` and would cause SwiftUI to skip re-rendering
+    /// whenever apps are added, removed, or reordered inside a folder!).
+    static func == (lhs: FolderIconImageView, rhs: FolderIconImageView) -> Bool {
+        lhs.cacheKey == rhs.cacheKey && lhs.iconSize == rhs.iconSize
+    }
 
     var body: some View {
-        let contentSig = "\(folder.id):\(folder.previewAppPaths.joined(separator: "|"))"
-        let cacheKey = IconCacheService.shared.folderCacheKey(for: folder, side: iconSize)
         let cached = IconCacheService.shared.cachedFolderIcon(for: folder, side: iconSize)
         let sameSizeRetained = (loadedKey == cacheKey) ? loadedImage : nil
-        let anySizeFallback = (loadedContentSignature == contentSig ? loadedImage : nil)
+        let anySizeFallback = (loadedContentSignature == contentSignature ? loadedImage : nil)
             ?? IconCacheService.shared.fallbackCachedFolderIcon(for: folder)
-        let image = cached ?? sameSizeRetained ?? anySizeFallback
+        // Keep the folder's previous image briefly (~1–2ms) while rendering the updated thumbnail
+        // so content updates swap cleanly with zero blank flash.
+        let interimPrevious = (loadedFolderID == folder.id) ? loadedImage : nil
+        let image = cached ?? sameSizeRetained ?? anySizeFallback ?? interimPrevious
 
         Group {
             if let image {
@@ -270,14 +289,16 @@ private struct FolderIconImageView: View {
                 if loadedKey != cacheKey || loadedImage !== existing {
                     loadedImage = existing
                     loadedKey = cacheKey
-                    loadedContentSignature = contentSig
+                    loadedContentSignature = contentSignature
+                    loadedFolderID = folder.id
                 }
                 return
             }
             if let rendered = await IconCacheService.shared.loadFolderIconAsync(for: folder, side: iconSize, queuePriority: .veryHigh) {
                 loadedImage = rendered
                 loadedKey = cacheKey
-                loadedContentSignature = contentSig
+                loadedContentSignature = contentSignature
+                loadedFolderID = folder.id
             }
         }
     }

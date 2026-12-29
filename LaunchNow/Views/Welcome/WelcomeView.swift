@@ -9,8 +9,8 @@ struct WelcomeView: View {
     private let websiteURLString = "https://andreakevinguo.github.io"
 
     private var versionString: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "261216"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "261229"
         return "v\(short) (\(build))"
     }
 
